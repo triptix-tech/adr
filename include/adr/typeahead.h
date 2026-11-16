@@ -12,6 +12,8 @@
 #include "cista/containers/string.h"
 #include "cista/containers/vecvec.h"
 
+#include "utl/lookup.h"
+
 #include "adr/categories.h"
 #include "adr/ngram.h"
 #include "adr/types.h"
@@ -72,8 +74,7 @@ struct typeahead {
   void guess(std::string_view normalized, guess_context&) const;
 
   language_idx_t resolve_language(std::string_view s) const {
-    auto const it = lang_.find(s);
-    return it == end(lang_) ? language_idx_t::invalid() : it->second;
+    return utl::lookup(lang_, s).value_or(language_idx_t::invalid());
   }
 
   timezone_idx_t get_tz(area_set_idx_t) const;

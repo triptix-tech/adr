@@ -17,7 +17,7 @@
 [utl]
   url=git@github.com:motis-project/utl.git
   branch=master
-  commit=a63d8c1822293b8f18dc0418905c3c21067aa051
+  commit=d61ed1258dd43f4b81bf8608ef267b626a405f55
 [protozero]
   url=git@github.com:motis-project/protozero.git
   branch=master
