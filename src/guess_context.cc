@@ -142,6 +142,7 @@ std::uint64_t suggestion::get_osm_id(typeahead const& t) const {
 }
 
 void guess_context::resize(typeahead const& t) {
+  string_match_counts_.resize(t.strings_.size());
   area_phrase_lang_.resize(t.area_names_.size());
   area_phrase_match_scores_.resize(t.area_names_.size());
   area_active_.resize(t.area_names_.size());

@@ -127,8 +127,7 @@ int main(int ac, char** av) {
 
   auto const coord = std::optional{geo::latlng{lat, lng}};
 
-  auto cache = adr::cache{t->strings_.size(), 1000U};
-  auto ctx = adr::guess_context{cache};
+  auto ctx = adr::guess_context{};
   ctx.resize(*t);
 
   if (warmup) {
@@ -161,7 +160,7 @@ int main(int ac, char** av) {
     UTL_START_TIMING(timer);
     for (auto i = 0U; i != num_threads; ++i) {
       threads.emplace_back([&]() {
-        auto ctx = adr::guess_context{cache};
+        auto ctx = adr::guess_context{};
         ctx.resize(*t);
 
         while (true) {

@@ -5,7 +5,6 @@
 #include "fmt/core.h"
 
 #include "adr/adr.h"
-#include "adr/cache.h"
 #include "adr/ngram.h"
 #include "adr/normalize.h"
 #include "adr/score.h"

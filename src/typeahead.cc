@@ -389,17 +389,15 @@ void typeahead::guess(std::string_view normalized, guess_context& ctx) const {
   // Collect candidate indices matched by the bigrams in the input
   // string.
   UTL_START_TIMING(t1);
-  auto const ngram_set =
-      ngram_set_t{begin(in_ngrams_buf), begin(in_ngrams_buf) + n_in_ngrams};
-  auto missing = ngram_set_t{};
-  auto string_match_counts_ptr = ctx.cache_.get_closest(ngram_set, missing);
-  auto& string_match_counts = *string_match_counts_ptr;
-  for (auto const& missing_ngram : missing) {
-    for (auto const string_idx : bigrams_[missing_ngram]) {
+  auto& string_match_counts = ctx.string_match_counts_;
+  for (auto i = 0U; i != n_in_ngrams; ++i) {
+    if (i != 0U && in_ngrams_buf[i] == in_ngrams_buf[i - 1U]) {
+      continue;
+    }
+    for (auto const string_idx : bigrams_[in_ngrams_buf[i]]) {
       ++string_match_counts[string_idx];
     }
   }
-  ctx.cache_.add(ngram_set, string_match_counts_ptr);
   UTL_STOP_TIMING(t1);
   trace("counting matches [{} ms]", UTL_TIMING_MS(t1));
 
@@ -411,10 +409,11 @@ void typeahead::guess(std::string_view normalized, guess_context& ctx) const {
   UTL_START_TIMING(t3);
   constexpr auto kCutoff = 0.17;
   for (auto i = string_idx_t{0U}; i < n_strings; ++i) {
-    if (string_match_counts[i] < min_match_count) {
+    auto const match_count = string_match_counts[i];
+    string_match_counts[i] = 0U;
+    if (match_count < min_match_count) {
       [[likely]] continue;
     }
-    auto const match_count = string_match_counts[i];
     auto const cos_sim = static_cast<float>(match_count * match_count) /
                          (n_bigrams_[i] * n_in_ngrams);
     if (cos_sim >= kCutoff) {
