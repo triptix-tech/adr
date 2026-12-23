@@ -110,6 +110,7 @@ struct guess_context {
   std::string phrase_mem_;
   std::vector<sift_offset> sift4_offset_arr_;
   std::vector<std::string_view> s_tokens_mem_;
+  std::vector<std::string_view> q_tokens_mem_;
 
   std::vector<phrase> phrases_;
   std::vector<suggestion> suggestions_;
