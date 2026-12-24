@@ -35,11 +35,9 @@ target_link_libraries(adr
     rtree
     reflectcpp
     address_formatting_res
-    icu_rules_res
     mustache
     TBB::tbb
 )
-target_compile_definitions(adr PUBLIC RAPIDJSON_HAS_STDSTRING)
 
 add_executable(adr-extract exe/extract.cc)
 target_link_libraries(adr-extract adr boost-program_options ${adr-mimalloc-lib})
@@ -56,7 +54,6 @@ target_link_libraries(adr-typeahead
     ftxui::component
     ${adr-mimalloc-lib}
     address_formatting_res-res
-    icu_rules_res-res
 )
 
 if (MOTIS_MIMALLOC AND WIN32)
