@@ -1,7 +1,7 @@
 [osm]
   url=git@github.com:motis-project/osm.git
   branch=dev
-  commit=3fa976911f7fdd3c05d277e29dcfe3c0c9c053d8
+  commit=1f36794e16a44ca728719d390b9c51529830bfb9
 [geo]
   url=git@github.com:motis-project/geo.git
   branch=master
@@ -49,7 +49,7 @@
 [tg]
   url=git@github.com:triptix-tech/tg.git
   branch=main
-  commit=20c0f298b8ce58de29a790290f44dca7c4ecc364
+  commit=bb7f74e8a0f4c1545f37f11e7c198f32f8d0126a
 [rtree.c]
   url=git@github.com:triptix-tech/rtree.c.git
   branch=master
