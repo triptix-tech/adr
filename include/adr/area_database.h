@@ -5,9 +5,11 @@
 
 #include "cista/mmap.h"
 
-#include "osmium/osm/area.hpp"
-
 #include "adr/types.h"
+
+namespace osm {
+struct polygon_area;
+}  // namespace osm
 
 namespace adr {
 
@@ -20,7 +22,8 @@ struct area_database final {
   ~area_database();
 
   void lookup(typeahead const&, coordinates, basic_string<area_idx_t>&) const;
-  void add_area(area_idx_t, osmium::Area const&);
+  void add_area(area_idx_t, osm::polygon_area const&);
+  void build_rtree();
   bool is_within(coordinates, area_idx_t) const;
 
   struct impl;

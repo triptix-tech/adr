@@ -1,5 +1,8 @@
 #include "adr/typeahead.h"
 
+#include <cstdint>
+#include <cstdlib>
+#include <optional>
 #include <string_view>
 
 #include "cista/io.h"
@@ -11,8 +14,8 @@
 #include "utl/timing.h"
 #include "utl/zip.h"
 
-#include "osmium/geom/coordinates.hpp"
-#include "osmium/geom/haversine.hpp"
+#include "geo/constants.h"
+#include "geo/latlng.h"
 
 #include "adr/adr.h"
 #include "adr/guess_context.h"
@@ -47,39 +50,32 @@ language_idx_t typeahead::get_or_create_lang_idx(std::string_view s) {
 }
 
 template <typename Fn>
-void for_each_name(typeahead& t, osmium::TagList const& tags, Fn&& fn) {
-  auto const call_fn = [&](char const* name, language_idx_t const l) {
-    if (name != nullptr) {
+void for_each_name(typeahead& t, osm_tags const& tags, Fn&& fn) {
+  auto const call_fn = [&](std::optional<std::string_view> const& name,
+                           language_idx_t const l) {
+    if (name.has_value()) {
       utl::for_each_token(
-          name, ';', [&](utl::cstr token) { fn(std::string_view{token}, l); });
+          *name, ';', [&](utl::cstr token) { fn(std::string_view{token}, l); });
     }
   };
 
-  call_fn(tags["name"], kDefaultLang);
-  call_fn(tags["old_name"], kDefaultLang);
-  call_fn(tags["alt_name"], kDefaultLang);
-  call_fn(tags["short_name"], kDefaultLang);
-  call_fn(tags["official_name"], kDefaultLang);
+  call_fn(tags.name_, kDefaultLang);
+  call_fn(tags.old_name_, kDefaultLang);
+  call_fn(tags.alt_name_, kDefaultLang);
+  call_fn(tags.short_name_, kDefaultLang);
+  call_fn(tags.official_name_, kDefaultLang);
 
-  auto const add_lang_by_prefix = [&](std::string_view prefix) {
-    for (auto const& tag : tags) {
-      auto const key = std::string_view{tag.key()};
-      if (key.starts_with(prefix)) {
-        auto const lang_str = key.substr(prefix.size());
-        call_fn(tag.value(), t.get_or_create_lang_idx(lang_str));
-      }
+  for (auto const& names : tags.lang_names_) {
+    for (auto const& [lang_str, name] : names) {
+      call_fn(name, t.get_or_create_lang_idx(lang_str));
     }
-  };
-  add_lang_by_prefix("name:");
-  add_lang_by_prefix("short_name:");
-  add_lang_by_prefix("alt_name:");
-  add_lang_by_prefix("official_name:");
+  }
 }
 
 area_idx_t typeahead::add_postal_code_area(import_context& ctx,
-                                           osmium::TagList const& tags) {
-  auto const postal_code = tags["postal_code"];
-  if (postal_code == nullptr) {
+                                           osm_tags const& tags) {
+  auto const postal_code = tags.postal_code_;
+  if (!postal_code.has_value()) {
     return area_idx_t::invalid();
   }
 
@@ -87,7 +83,7 @@ area_idx_t typeahead::add_postal_code_area(import_context& ctx,
   auto const idx = area_idx_t{area_admin_level_.size()};
   area_admin_level_.emplace_back(kPostalCodeAdminLevel);
   area_population_.emplace_back(population{.value_ = 0U});
-  area_names_.emplace_back({get_or_create_string(ctx, postal_code)});
+  area_names_.emplace_back({get_or_create_string(ctx, *postal_code)});
   area_name_lang_.emplace_back({kDefaultLang});
   area_timezone_.emplace_back(timezone_idx_t::invalid());
   area_country_code_.emplace_back(kNoCountryCode);
@@ -95,9 +91,9 @@ area_idx_t typeahead::add_postal_code_area(import_context& ctx,
 }
 
 area_idx_t typeahead::add_timezone_area(import_context& ctx,
-                                        osmium::TagList const& tags) {
-  auto const timezone = tags["timezone"];
-  if (timezone == nullptr) {
+                                        osm_tags const& tags) {
+  auto const timezone = tags.timezone_;
+  if (!timezone.has_value()) {
     return area_idx_t::invalid();
   }
 
@@ -105,33 +101,33 @@ area_idx_t typeahead::add_timezone_area(import_context& ctx,
   auto const idx = area_idx_t{area_admin_level_.size()};
   area_admin_level_.emplace_back(kTimezoneAdminLevel);
   area_population_.emplace_back(population{.value_ = 0U});
-  area_names_.emplace_back({get_or_create_string(ctx, timezone)});
+  area_names_.emplace_back({get_or_create_string(ctx, *timezone)});
   area_name_lang_.emplace_back(std::initializer_list<language_idx_t>{});
-  area_timezone_.emplace_back(get_or_create_timezone(ctx, timezone));
+  area_timezone_.emplace_back(get_or_create_timezone(ctx, *timezone));
   area_country_code_.emplace_back(kNoCountryCode);
   return idx;
 }
 
 area_idx_t typeahead::add_admin_area(import_context& ctx,
-                                     osmium::TagList const& tags) {
+                                     osm_tags const& tags) {
   // Reject non-administrative boundaries (ecclesiastical, protected_area,
   // ...): they may carry admin_level + name but must not label cities.
-  auto const boundary = tags["boundary"];
-  if (boundary != nullptr && std::string_view{boundary} != "administrative") {
+  auto const boundary = tags.boundary_;
+  if (boundary.has_value() && *boundary != "administrative") {
     return area_idx_t::invalid();
   }
 
-  auto const admin_lvl = tags["admin_level"];
-  if (admin_lvl == nullptr) {
+  auto const admin_lvl = tags.admin_level_;
+  if (!admin_lvl.has_value()) {
     return area_idx_t::invalid();
   }
 
-  auto const name = tags["name"];
-  if (name == nullptr) {
+  auto const name = tags.name_;
+  if (!name.has_value()) {
     return area_idx_t::invalid();
   }
 
-  auto const admin_lvl_int = utl::parse<unsigned>(admin_lvl);
+  auto const admin_lvl_int = utl::parse<unsigned>(*admin_lvl);
   if (admin_lvl_int < 2 || admin_lvl_int > 11) {
     return area_idx_t::invalid();
   }
@@ -148,21 +144,21 @@ area_idx_t typeahead::add_admin_area(import_context& ctx,
 
   utl::verify(!names.empty(), "no names for area");
 
-  auto const p = tags["population"];
+  auto const p = tags.population_;
   area_population_.emplace_back(population{
-      p == nullptr ? std::uint16_t{0U}
-                   : static_cast<uint16_t>(utl::parse<unsigned>(p) /
-                                           population::kCompressionFactor)});
+      !p.has_value() ? std::uint16_t{0U}
+                     : static_cast<uint16_t>(utl::parse<unsigned>(*p) /
+                                             population::kCompressionFactor)});
 
-  auto const tz = tags["timezone"];
-  area_timezone_.emplace_back(tz == nullptr ? timezone_idx_t::invalid()
-                                            : get_or_create_timezone(ctx, tz));
+  auto const tz = tags.timezone_;
+  area_timezone_.emplace_back(!tz.has_value()
+                                  ? timezone_idx_t::invalid()
+                                  : get_or_create_timezone(ctx, *tz));
 
-  auto const c = tags["ISO3166-1"];
-  area_country_code_.emplace_back(
-      (c == nullptr || std::string_view{c}.size() < 2U)
-          ? kNoCountryCode
-          : country_code_t{c[0], c[1]});
+  auto const c = tags.iso3166_1_;
+  area_country_code_.emplace_back((!c.has_value() || c->size() < 2U)
+                                      ? kNoCountryCode
+                                      : country_code_t{(*c)[0], (*c)[1]});
 
   auto const idx = area_idx_t{area_admin_level_.size()};
   area_admin_level_.emplace_back(admin_level_t{admin_lvl_int});
@@ -200,27 +196,27 @@ street_idx_t typeahead::get_or_create_street(import_context& ctx,
 }
 
 void typeahead::add_address(import_context& ctx,
-                            osmium::TagList const& tags,
-                            osmium::Location const& l) {
-  auto const house_number = tags["addr:housenumber"];
-  if (house_number == nullptr) {
+                            osm_tags const& tags,
+                            geo::fixed_latlng const& l) {
+  auto const house_number = tags.house_number_;
+  if (!house_number.has_value()) {
     return;
   }
 
   // Addresses in quarters without street names (e.g. Bulgarian ж.к. housing
   // estates) reference the quarter by name via addr:place instead of
   // addr:street. Index the quarter name like a street name in that case.
-  auto street = tags["addr:street"];
-  if (street == nullptr) {
-    street = tags["addr:place"];
+  auto street = tags.addr_street_;
+  if (!street.has_value()) {
+    street = tags.addr_place_;
   }
-  if (street == nullptr) {
+  if (!street.has_value()) {
     return;
   }
 
   auto const lock = std::scoped_lock{ctx.mutex_};
-  auto const street_idx = get_or_create_street(ctx, street);
-  auto const house_number_idx = get_or_create_string(ctx, house_number);
+  auto const street_idx = get_or_create_street(ctx, *street);
+  auto const house_number_idx = get_or_create_string(ctx, *house_number);
   ctx.house_numbers_[street_idx].emplace_back(house_number_idx);
   ctx.house_coordinates_[street_idx].emplace_back(
       coordinates::from_location(l));
@@ -230,19 +226,27 @@ void typeahead::add_address(import_context& ctx,
 }
 
 street_idx_t typeahead::add_street(import_context& ctx,
-                                   osmium::TagList const& tags,
-                                   osmium::Location const& l) {
-  auto const name = tags["name"];
-  if (name == nullptr) {
+                                   osm_tags const& tags,
+                                   geo::fixed_latlng const& l) {
+  auto const name = tags.name_;
+  if (!name.has_value()) {
     return street_idx_t::invalid();
   }
 
+  constexpr auto const kMaxDist = 1500.0;
+  constexpr auto const kMaxLatDiff =
+      static_cast<std::int64_t>(kMaxDist / geo::kApproxDistanceLatDegrees *
+                                geo::fixed_latlng::kCoordinatePrecision) +
+      1;
+
   auto const lock = std::scoped_lock{ctx.mutex_};
-  auto const street_idx = get_or_create_street(ctx, name);
+  auto const street_idx = get_or_create_street(ctx, *name);
   for (auto const p : ctx.street_pos_[street_idx]) {
-    if (osmium::geom::haversine::distance(
-            osmium::geom::Coordinates{l},
-            osmium::geom::Coordinates{p.as_location()}) < 1500.0) {
+    if (std::abs(static_cast<std::int64_t>(p.lat_) - l.y()) > kMaxLatDiff) {
+      continue;
+    }
+    if (geo::distance(geo::latlng{l.lat(), l.lng()}, p.as_latlng()) <
+        kMaxDist) {
       return street_idx;
     }
   }
@@ -255,10 +259,10 @@ street_idx_t typeahead::add_street(import_context& ctx,
 void typeahead::add_place(import_context& ctx,
                           std::int64_t const id,
                           bool const is_way,
-                          osmium::TagList const& tags,
-                          osmium::Location const& l) {
-  auto const name = tags["name"];
-  if (name == nullptr) {
+                          osm_tags const& tags,
+                          geo::fixed_latlng const& l) {
+  auto const name = tags.name_;
+  if (!name.has_value()) {
     return;
   }
 
@@ -283,18 +287,18 @@ void typeahead::add_place(import_context& ctx,
                   langs.push_back(lang);
                 });
 
-  auto const population = tags["population"];
+  auto const population = tags.population_;
   place_population_.emplace_back(
-      population == nullptr
+      !population.has_value()
           ? std::uint16_t{0U}
-          : static_cast<std::uint16_t>(utl::parse<unsigned>(population) /
+          : static_cast<std::uint16_t>(utl::parse<unsigned>(*population) /
                                        population::kCompressionFactor));
 
   place_coordinates_.emplace_back(coordinates::from_location(l));
   place_osm_ids_.emplace_back({id});
   place_is_way_.resize(place_is_way_.size() + 1U);
   place_is_way_.set(idx, is_way);
-  place_type_.emplace_back(amenity_tags{tags}.get_category());
+  place_type_.emplace_back(tags.category_);
 }
 
 string_idx_t typeahead::get_or_create_string(import_context& ctx,

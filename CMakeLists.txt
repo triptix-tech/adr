@@ -21,7 +21,7 @@ add_library(adr ${adr-files})
 target_compile_features(adr PRIVATE cxx_std_23)
 target_include_directories(adr PUBLIC include)
 target_link_libraries(adr
-    osmium
+    osm
     geo
     cista
     utl
@@ -29,14 +29,12 @@ target_link_libraries(adr
     boost
     zlibstatic
     unordered_dense
-    tiles-import-library
     utf8proc
     tg
     rtree
     reflectcpp
     address_formatting_res
     mustache
-    TBB::tbb
 )
 
 add_executable(adr-extract exe/extract.cc)

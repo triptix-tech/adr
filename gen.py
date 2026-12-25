@@ -205,11 +205,11 @@ def generate_cpp_header(entries: List[Dict]) -> str:
 #pragma once
 
 #include "cista/hash.h"
-#include "osmium/osm/object.hpp"
 
 #include <array>
 #include <cstdint>
 #include <string_view>
+#include <type_traits>
 
 namespace adr {
 
@@ -234,13 +234,15 @@ inline constexpr char const* to_str(amenity_category const cat) {
 }
 
 struct amenity_tags {
-  explicit amenity_tags(osmium::TagList const& tags) {
+  template <typename Tags>
+    requires(!std::is_same_v<std::remove_cvref_t<Tags>, amenity_tags>)
+  explicit amenity_tags(Tags&& tags) {
     using namespace std::string_view_literals;
     // Single pass over all tags
-    for (auto const& t : tags) {
-      switch (cista::hash(std::string_view{t.key()})) {
+    for (auto const& [key, value] : tags) {
+      switch (cista::hash(std::string_view{key})) {
 {% for key, var_name in tag_keys.items() %}
-        case cista::hash("{{ key }}"): {{ var_name }}_ = t.value(); break;
+        case cista::hash("{{ key }}"): {{ var_name }}_ = value; break;
 {% endfor %}
         default: break;
       }

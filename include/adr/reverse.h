@@ -6,7 +6,7 @@
 #include "cista/containers/rtree.h"
 #include "cista/mmap.h"
 
-#include "osmium/osm/way.hpp"
+#include "osm/types.h"
 
 #include "adr/types.h"
 
@@ -50,7 +50,7 @@ struct reverse {
                                  geo::latlng const&,
                                  std::size_t const n_guesses,
                                  filter_type filter = filter_type::kNone) const;
-  void add_street(import_context&, street_idx_t, osmium::Way const&);
+  void add_street(import_context&, street_idx_t, osm::way const&);
   void write(import_context&);
   void build_rtree(typeahead const&);
   void write();

@@ -1,6 +1,9 @@
 #include "adr/reverse.h"
 
+#include <algorithm>
 #include <iostream>
+#include <ranges>
+#include <utility>
 
 #include "rtree.h"
 
@@ -133,7 +136,7 @@ std::vector<suggestion> reverse::lookup(typeahead const& t,
 
 void reverse::add_street(import_context& ctx,
                          street_idx_t const street,
-                         osmium::Way const& way) {
+                         osm::way const& way) {
   auto const lock = std::lock_guard{ctx.reverse_mutex_};
 
   ctx.street_segments_.resize(
@@ -156,32 +159,50 @@ void reverse::write(import_context& ctx) {
 void reverse::build_rtree(typeahead const& t) {
   auto const timer = utl::scoped_timer{"build rtree"};
 
+  auto const corners = [&](rtree_entity const& e) {
+    switch (e.type_) {
+      case entity_type::kStreet: {
+        auto b = geo::box{};
+        for (auto const& c : street_segments_[e.street_segment_.street_]
+                                             [e.street_segment_.segment_]) {
+          b.extend(c);
+        }
+        return std::pair{b.min_.lnglat_float(), b.max_.lnglat_float()};
+      }
+      case entity_type::kPlace: {
+        auto const c =
+            t.place_coordinates_[e.place_.place_].as_latlng().lnglat_float();
+        return std::pair{c, c};
+      }
+      case entity_type::kHouseNumber: {
+        auto const c = t.house_coordinates_[e.hn_.street_][e.hn_.idx_]
+                           .as_latlng()
+                           .lnglat_float();
+        return std::pair{c, c};
+      }
+    }
+    std::unreachable();
+  };
+
+  auto entries = std::vector<std::pair<geo::morton_code_t, rtree_entity>>{};
+
   // Add street segment bounding boxes.
   for (auto const [street, segments] : utl::enumerate(street_segments_)) {
-    for (auto const [segment_idx, segment] : utl::enumerate(segments)) {
-      auto b = geo::box{};
-      for (auto const& c : segment) {
-        b.extend(c);
-      }
-
-      auto const min_corner = b.min_.lnglat_float();
-      auto const max_corner = b.max_.lnglat_float();
-      auto const entry =
+    for (auto const segment_idx : std::views::iota(0U, segments.size())) {
+      entries.emplace_back(
+          0U,
           rtree_entity{.street_segment_ = {
                            .type_ = entity_type::kStreet,
                            .segment_ = static_cast<std::uint16_t>(segment_idx),
-                           .street_ = street_idx_t{street}}};
-
-      rtree_.insert(min_corner, max_corner, entry);
+                           .street_ = street_idx_t{street}}});
     }
   }
 
   // Add place coordinates.
-  for (auto const [place, c] : utl::enumerate(t.place_coordinates_)) {
-    auto const min_corner = c.as_latlng().lnglat_float();
-    rtree_.insert(min_corner, min_corner,
-                  rtree_entity{.place_ = {.type_ = entity_type::kPlace,
-                                          .place_ = place_idx_t{place}}});
+  for (auto const place : std::views::iota(0U, t.place_coordinates_.size())) {
+    entries.emplace_back(
+        0U, rtree_entity{.place_ = {.type_ = entity_type::kPlace,
+                                    .place_ = place_idx_t{place}}});
   }
 
   // Add house numbers.
@@ -189,14 +210,25 @@ void reverse::build_rtree(typeahead const& t) {
        utl::enumerate(t.house_coordinates_)) {
     auto const street_idx = street_idx_t{street};
 
-    for (auto const [hn_idx, c] : utl::enumerate(house_numbers)) {
-      auto const min_corner = c.as_latlng().lnglat_float();
-      rtree_.insert(
-          min_corner, min_corner,
-          rtree_entity{.hn_ = {.type_ = entity_type::kHouseNumber,
-                               .idx_ = static_cast<std::uint16_t>(hn_idx),
-                               .street_ = street_idx}});
+    for (auto const hn_idx : std::views::iota(0U, house_numbers.size())) {
+      entries.emplace_back(
+          0U, rtree_entity{.hn_ = {.type_ = entity_type::kHouseNumber,
+                                   .idx_ = static_cast<std::uint16_t>(hn_idx),
+                                   .street_ = street_idx}});
     }
+  }
+
+  for (auto& [key, e] : entries) {
+    auto const [min, max] = corners(e);
+    key =
+        geo::morton_encode({(min[1] + max[1]) / 2.0, (min[0] + max[0]) / 2.0});
+  }
+  std::ranges::sort(entries, {},
+                    &std::pair<geo::morton_code_t, rtree_entity>::first);
+
+  for (auto const& [key, e] : entries) {
+    auto const [min, max] = corners(e);
+    rtree_.insert(min, max, e);
   }
 }
 

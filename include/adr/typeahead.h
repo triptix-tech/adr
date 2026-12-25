@@ -4,8 +4,7 @@
 #include <span>
 #include <variant>
 
-#include "osmium/osm/location.hpp"
-#include "osmium/osm/tag.hpp"
+#include "geo/fixed_latlng.h"
 
 #include "ankerl/cista_adapter.h"
 
@@ -16,6 +15,7 @@
 
 #include "adr/categories.h"
 #include "adr/ngram.h"
+#include "adr/osm_tags.h"
 #include "adr/types.h"
 
 namespace adr {
@@ -46,23 +46,21 @@ std::int16_t find_lang(Langs const& langs, language_idx_t const l) {
 }
 
 struct typeahead {
-  area_idx_t add_postal_code_area(import_context&, osmium::TagList const&);
-  area_idx_t add_timezone_area(import_context&, osmium::TagList const&);
-  area_idx_t add_admin_area(import_context&, osmium::TagList const&);
+  area_idx_t add_postal_code_area(import_context&, osm_tags const&);
+  area_idx_t add_timezone_area(import_context&, osm_tags const&);
+  area_idx_t add_admin_area(import_context&, osm_tags const&);
 
-  void add_address(import_context&,
-                   osmium::TagList const&,
-                   osmium::Location const&);
+  void add_address(import_context&, osm_tags const&, geo::fixed_latlng const&);
 
   street_idx_t add_street(import_context&,
-                          osmium::TagList const&,
-                          osmium::Location const&);
+                          osm_tags const&,
+                          geo::fixed_latlng const&);
 
   void add_place(import_context&,
                  std::int64_t id,
                  bool is_way,
-                 osmium::TagList const&,
-                 osmium::Location const&);
+                 osm_tags const&,
+                 geo::fixed_latlng const&);
 
   void build_ngram_index();
   bool verify();
