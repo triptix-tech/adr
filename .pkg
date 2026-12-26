@@ -1,7 +1,7 @@
 [osm]
   url=git@github.com:motis-project/osm.git
   branch=dev
-  commit=1f36794e16a44ca728719d390b9c51529830bfb9
+  commit=6b6796c07f753e2655ff8b6519bf995e01a6186d
 [geo]
   url=git@github.com:motis-project/geo.git
   branch=master
