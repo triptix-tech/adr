@@ -170,6 +170,7 @@ void extract(std::filesystem::path const& in_path,
       std::vector<osm::way> ways_;
       std::vector<tagged_way> tagged_ways_;
       std::vector<osm::owned_relation> relations_;
+      std::vector<osm::polygon_area> relation_areas_;
     };
 
     auto const insert_area = [&](osm::polygon_area const& a,
@@ -239,9 +240,9 @@ void extract(std::filesystem::path const& in_path,
           block.ways_.emplace_back(id, refs);
           block.tagged_ways_.push_back({.tags_ = std::move(f)});
         })
-        .on_rel([](pass2_ctx& block, std::int64_t const id,
-                   osm::member_range auto&& members,
-                   osm::tag_range auto&& tags) {
+        .on_rel([&](pass2_ctx& block, std::int64_t const id,
+                    osm::member_range auto&& members,
+                    osm::tag_range auto&& tags) {
           if (!is_area_relation(osm_tags{tags})) {
             return;
           }
@@ -251,7 +252,13 @@ void extract(std::filesystem::path const& in_path,
               })) {
             return;
           }
+          auto pa = mp.assemble_area(r.id_, r.members_, r.tags_);
+          if (!pa.valid_ || pa.missing_flag_) {
+            return;
+          }
+          pa.origin_id_ = to_area_id(r.id_, osm::member_type::kRelation);
           block.relations_.push_back(std::move(r));
+          block.relation_areas_.push_back(std::move(pa));
         })
         .on_flush([&](pass2_ctx& block) {
           osm::update_locations(node_idx, block.ways_);
@@ -297,17 +304,13 @@ void extract(std::filesystem::path const& in_path,
             insert_area(pa, f.tags_);
           }
 
-          for (auto const& rel : block.relations_) {
-            auto pa = mp.assemble_area(rel.id_, rel.members_, rel.tags_);
-            if (!pa.valid_ || pa.missing_flag_) {
-              continue;
-            }
-            pa.origin_id_ = to_area_id(rel.id_, osm::member_type::kRelation);
+          for (auto const [rel, pa] :
+               utl::zip(block.relations_, block.relation_areas_)) {
             insert_area(pa, osm_tags{rel.tags_});
           }
         })
         .progress(pt->update_fn())
-        .run();
+        .run<osm::relations::kAfterWays>();
 
     pt->update(pt->in_high_);
   }
