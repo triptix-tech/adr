@@ -197,8 +197,7 @@ street_idx_t typeahead::get_or_create_street(import_context& ctx,
 
 void typeahead::add_address(import_context& ctx,
                             osm_tags const& tags,
-                            geo::fixed_latlng const& l,
-                            std::optional<std::string_view> associated_street) {
+                            geo::fixed_latlng const& l) {
   auto const house_number = tags.house_number_;
   if (!house_number.has_value()) {
     return;
@@ -210,12 +209,6 @@ void typeahead::add_address(import_context& ctx,
   auto street = tags.addr_street_;
   if (!street.has_value()) {
     street = tags.addr_place_;
-  }
-
-  // Many French addresses carry only addr:housenumber: the street is the
-  // name of the associatedStreet relation they belong to.
-  if (!street.has_value()) {
-    street = associated_street;
   }
   if (!street.has_value()) {
     return;

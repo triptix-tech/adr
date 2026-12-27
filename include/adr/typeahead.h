@@ -50,10 +50,7 @@ struct typeahead {
   area_idx_t add_timezone_area(import_context&, osm_tags const&);
   area_idx_t add_admin_area(import_context&, osm_tags const&);
 
-  void add_address(import_context&,
-                   osm_tags const&,
-                   geo::fixed_latlng const&,
-                   std::optional<std::string_view> associated_street);
+  void add_address(import_context&, osm_tags const&, geo::fixed_latlng const&);
 
   street_idx_t add_street(import_context&,
                           osm_tags const&,

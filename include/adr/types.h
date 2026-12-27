@@ -40,6 +40,8 @@ using area_idx_t = cista::strong<std::uint32_t, struct area_idx_>;
 using admin_level_t = cista::strong<std::uint8_t, struct admin_level_idx_>;
 using string_idx_t = cista::strong<std::uint32_t, struct string_idx_>;
 using street_idx_t = cista::strong<std::uint32_t, struct street_idx_>;
+using associated_street_idx_t =
+    cista::strong<std::uint32_t, struct associated_street_idx_>;
 using place_idx_t = cista::strong<std::uint32_t, struct place_idx_>;
 using language_idx_t = cista::strong<std::uint16_t, struct language_idx_>;
 

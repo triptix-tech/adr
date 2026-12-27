@@ -9,6 +9,7 @@
 #include "cista/io.h"
 
 #include "utl/enumerate.h"
+#include "utl/erase_duplicates.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/parallel_for.h"
 #include "utl/progress_tracker.h"
@@ -106,35 +107,67 @@ bool is_associated_street(osm_tags const& tags) {
 // in the first pass, then only read: lookups from the parallel second pass are
 // safe.
 struct associated_streets {
-  using id_map = import_context::raw_hash_map<std::int64_t, std::uint32_t>;
+  using house_t = std::pair<osm::object_id_type, associated_street_idx_t>;
 
-  void relation(osm::owned_relation const& r) {
-    auto const name_idx = static_cast<std::uint32_t>(names_.size());
-    names_.emplace_back(*osm_tags{r.tags_}.name_);
-    for (auto const& m : r.members_) {
-      if (m.role_ != "house") {
+  void add(std::string_view const name, osm::member_range auto&& members) {
+    auto const name_idx = associated_street_idx_t{names_.size()};
+    names_.emplace_back(name);
+    for (auto const [ref, role, type] : members) {
+      if (role != "house") {
         continue;
       }
-      switch (m.type_) {
-        case osm::member_type::kNode: nodes_.emplace(m.ref_, name_idx); break;
-        case osm::member_type::kWay: ways_.emplace(m.ref_, name_idx); break;
+      switch (type) {
+        case osm::member_type::kNode: nodes_.emplace_back(ref, name_idx); break;
+        case osm::member_type::kWay: ways_.emplace_back(ref, name_idx); break;
         case osm::member_type::kRelation:
-          relations_.emplace(m.ref_, name_idx);
+          relations_.emplace_back(ref, name_idx);
           break;
       }
     }
   }
 
-  std::optional<std::string_view> get(id_map const& members,
-                                      std::int64_t const id) const {
-    auto const it = members.find(id);
-    return it == end(members)
-               ? std::nullopt
-               : std::optional{std::string_view{names_[it->second]}};
+  void append(associated_streets const& o) {
+    auto const offset = names_.size();
+    for (auto const name : o.names_) {
+      names_.emplace_back(name);
+    }
+    auto const append_houses = [&](std::vector<house_t>& to,
+                                   std::vector<house_t> const& from) {
+      for (auto const& [id, name_idx] : from) {
+        to.emplace_back(id, associated_street_idx_t{offset + to_idx(name_idx)});
+      }
+    };
+    append_houses(nodes_, o.nodes_);
+    append_houses(ways_, o.ways_);
+    append_houses(relations_, o.relations_);
   }
 
-  std::vector<std::string> names_;
-  id_map nodes_, ways_, relations_;
+  void finish() {
+    for (auto* houses : {&nodes_, &ways_, &relations_}) {
+      utl::erase_duplicates(*houses, std::less<house_t>{},
+                            [](house_t const& a, house_t const& b) {
+                              return a.first == b.first;
+                            });
+    }
+  }
+
+  void set_street(std::vector<house_t> const& houses,
+                  osm::object_id_type const id,
+                  osm_tags& tags) const {
+    // Many French addresses carry only addr:housenumber: the street is the
+    // name of the associatedStreet relation they belong to.
+    if (!tags.house_number_ || tags.addr_street_ || tags.addr_place_) {
+      return;
+    }
+    auto const it =
+        std::ranges::lower_bound(houses, id, std::less<>{}, &house_t::first);
+    if (it != end(houses) && it->first == id) {
+      tags.addr_street_ = names_[it->second].view();
+    }
+  }
+
+  cista::raw::vecvec<associated_street_idx_t, char> names_;
+  std::vector<house_t> nodes_, ways_, relations_;
 };
 
 void extract(std::filesystem::path const& in_path,
@@ -170,7 +203,7 @@ void extract(std::filesystem::path const& in_path,
     struct pass1_ctx {
       osm::hybrid_block_encoder enc_;
       osm::hybrid_block nodes_;
-      std::vector<osm::owned_relation> associated_streets_;
+      associated_streets associated_;
     };
 
     auto node_idx_merger = osm::hybrid_block_merger{node_idx};
@@ -187,21 +220,20 @@ void extract(std::filesystem::path const& in_path,
             mp.save_ways_of_relation(id, members, tags);
           }
           if (is_associated_street(f)) {
-            ctx.associated_streets_.emplace_back(id, members, tags);
+            ctx.associated_.add(*f.name_, members);
           }
         })
         .on_flush(
             [](pass1_ctx& ctx) { ctx.nodes_ = std::move(ctx.enc_).finish(); })
         .collect([&](pass1_ctx&& ctx) {
           node_idx_merger.merge(std::move(ctx.nodes_));
-          for (auto const& r : ctx.associated_streets_) {
-            associated.relation(r);
-          }
+          associated.append(ctx.associated_);
         })
         .progress(pt->update_fn())
         .run();
     node_idx_merger.finish();
     mp.index_relation_members();
+    associated.finish();
   }
 
   auto ctx = import_context{};
@@ -222,8 +254,7 @@ void extract(std::filesystem::path const& in_path,
     };
 
     auto const insert_area = [&](osm::polygon_area const& a,
-                                 osm_tags const& tags,
-                                 std::optional<std::string_view> const street) {
+                                 osm_tags const& tags) {
       if (tags.timezone_ || tags.boundary_) {
         if (tags.timezone_ && !tags.admin_level_) {
           std::clog << a.origin_id_ << ": " << *tags.timezone_ << "\n";
@@ -258,7 +289,7 @@ void extract(std::filesystem::path const& in_path,
       }
       auto const loc = a.area_.front().get_outer().front().location();
 
-      t.add_address(ctx, tags, loc, street);
+      t.add_address(ctx, tags, loc);
 
       if (tags.name_) {
         t.add_place(ctx, a.origin_id_, true, tags, loc);
@@ -266,8 +297,8 @@ void extract(std::filesystem::path const& in_path,
     };
 
     osm::parallel_reader{pbf}
-        .on_node([](pass2_ctx& block, std::int64_t const id,
-                    geo::latlng const& pos, osm::tag_range auto&& tags) {
+        .on_node([&](pass2_ctx& block, std::int64_t const id,
+                     geo::latlng const& pos, osm::tag_range auto&& tags) {
           if (std::ranges::begin(tags) == std::ranges::end(tags)) {
             return;
           }
@@ -275,6 +306,7 @@ void extract(std::filesystem::path const& in_path,
           if (!is_place_or_address(f)) {
             return;
           }
+          associated.set_street(associated.nodes_, id, f);
           block.nodes_.push_back({.id_ = id,
                                   .pos_ = osm::location::from_latlng(pos),
                                   .tags_ = std::move(f)});
@@ -286,6 +318,7 @@ void extract(std::filesystem::path const& in_path,
               !mp.is_relation_member(id)) {
             return;
           }
+          associated.set_street(associated.ways_, id, f);
           block.ways_.emplace_back(id, refs);
           block.tagged_ways_.push_back({.tags_ = std::move(f)});
         })
@@ -322,8 +355,7 @@ void extract(std::filesystem::path const& in_path,
         })
         .collect([&](pass2_ctx&& block) {
           for (auto const& n : block.nodes_) {
-            t.add_address(ctx, n.tags_, n.pos_,
-                          associated.get(associated.nodes_, n.id_));
+            t.add_address(ctx, n.tags_, n.pos_);
             t.add_place(ctx, n.id_, false, n.tags_, n.pos_);
           }
 
@@ -340,8 +372,7 @@ void extract(std::filesystem::path const& in_path,
             } else {
               t.add_place(ctx, w.id_, true, f.tags_, loc);
             }
-            t.add_address(ctx, f.tags_, loc,
-                          associated.get(associated.ways_, w.id_));
+            t.add_address(ctx, f.tags_, loc);
           }
 
           for (auto const [w, f] : utl::zip(block.ways_, block.tagged_ways_)) {
@@ -352,13 +383,14 @@ void extract(std::filesystem::path const& in_path,
                 osm::polygon_area{to_area_id(w.id_, osm::member_type::kWay)};
             osm::assembly{}.assembling_area_from_way(w, pa);
             pa.from_way_ = true;
-            insert_area(pa, f.tags_, std::nullopt);
+            insert_area(pa, f.tags_);
           }
 
           for (auto const [rel, pa] :
                utl::zip(block.relations_, block.relation_areas_)) {
-            insert_area(pa, osm_tags{rel.tags_},
-                        associated.get(associated.relations_, rel.id_));
+            auto tags = osm_tags{rel.tags_};
+            associated.set_street(associated.relations_, rel.id_, tags);
+            insert_area(pa, tags);
           }
         })
         .progress(pt->update_fn())
@@ -366,6 +398,8 @@ void extract(std::filesystem::path const& in_path,
 
     pt->update(pt->in_high_);
   }
+
+  associated = {};
 
   {  // Copy data from context to typeahead (not possible before, because vecvec
      // requires to build indices 0, ..., N in order).
