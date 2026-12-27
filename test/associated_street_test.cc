@@ -5,7 +5,6 @@
 #include "gtest/gtest.h"
 
 #include "adr/adr.h"
-#include "adr/cache.h"
 #include "adr/guess_context.h"
 #include "adr/typeahead.h"
 
@@ -29,8 +28,18 @@ std::map<std::string, std::set<std::string>> house_numbers_by_street(
 
 // Bordeaux, rue Brémontier: node 2485419095 has only addr:housenumber=36, its
 // street is the name of associatedStreet relation 3250120.
+//
+// test/associated_street.osm.pbf:
+//   - way 10: highway=residential, name="Rue Brémontier"
+//   - node 3: addr:housenumber=36, no addr:street
+//   - way 11: building with addr:housenumber=40, no addr:street
+//   - node 7: addr:housenumber=5, addr:street="Rue Saint-Genès"
+//   - node 8: addr:housenumber=99, no addr:street, in no relation
+//   - relation 20: type=associatedStreet, name="Rue Brémontier", members
+//     way 10 (role street), nodes 3, 7 and way 11 (role house)
 TEST(adr, associated_street_house_numbers) {
-  adr::extract("test/associated_street.osm", "adr_associated_street", "/tmp");
+  adr::extract("test/associated_street.osm.pbf", "adr_associated_street",
+               "/tmp");
   auto const t = adr::read("adr_associated_street/t.bin");
 
   auto const numbers = house_numbers_by_street(*t);
@@ -48,11 +57,11 @@ TEST(adr, associated_street_house_numbers) {
 }
 
 TEST(adr, associated_street_suggestion) {
-  adr::extract("test/associated_street.osm", "adr_associated_street", "/tmp");
+  adr::extract("test/associated_street.osm.pbf", "adr_associated_street",
+               "/tmp");
   auto const t = adr::read("adr_associated_street/t.bin");
 
-  auto cache = adr::cache{t->strings_.size(), 100U};
-  auto ctx = adr::guess_context{cache};
+  auto ctx = adr::guess_context{};
   ctx.resize(*t);
 
   auto const langs =

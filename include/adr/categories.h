@@ -3,11 +3,11 @@
 #pragma once
 
 #include "cista/hash.h"
-#include "osmium/osm/object.hpp"
 
 #include <array>
 #include <cstdint>
 #include <string_view>
+#include <type_traits>
 
 namespace adr {
 
@@ -638,51 +638,53 @@ inline constexpr char const* to_str(amenity_category const cat) {
 }
 
 struct amenity_tags {
-  explicit amenity_tags(osmium::TagList const& tags) {
+  template <typename Tags>
+    requires(!std::is_same_v<std::remove_cvref_t<Tags>, amenity_tags>)
+  explicit amenity_tags(Tags&& tags) {
     using namespace std::string_view_literals;
     // Single pass over all tags
-    for (auto const& t : tags) {
-      switch (cista::hash(std::string_view{t.key()})) {
-        case cista::hash("access"): access_ = t.value(); break;
-        case cista::hash("advertising"): advertising_ = t.value(); break;
-        case cista::hash("aerialway"): aerialway_ = t.value(); break;
-        case cista::hash("aeroway"): aeroway_ = t.value(); break;
-        case cista::hash("amenity"): amenity_ = t.value(); break;
-        case cista::hash("artwork_type"): artwork_type_ = t.value(); break;
-        case cista::hash("barrier"): barrier_ = t.value(); break;
-        case cista::hash("capital"): capital_ = t.value(); break;
-        case cista::hash("castle_type"): castle_type_ = t.value(); break;
-        case cista::hash("diplomatic"): diplomatic_ = t.value(); break;
-        case cista::hash("emergency"): emergency_ = t.value(); break;
-        case cista::hash("entrance"): entrance_ = t.value(); break;
-        case cista::hash("ford"): ford_ = t.value(); break;
-        case cista::hash("generator:method"): generator_method_ = t.value(); break;
-        case cista::hash("generator:source"): generator_source_ = t.value(); break;
-        case cista::hash("golf"): golf_ = t.value(); break;
-        case cista::hash("highway"): highway_ = t.value(); break;
-        case cista::hash("historic"): historic_ = t.value(); break;
-        case cista::hash("information"): information_ = t.value(); break;
-        case cista::hash("leisure"): leisure_ = t.value(); break;
-        case cista::hash("man_made"): man_made_ = t.value(); break;
-        case cista::hash("memorial"): memorial_ = t.value(); break;
-        case cista::hash("military"): military_ = t.value(); break;
-        case cista::hash("mountain_pass"): mountain_pass_ = t.value(); break;
-        case cista::hash("natural"): natural_ = t.value(); break;
-        case cista::hash("office"): office_ = t.value(); break;
-        case cista::hash("oneway"): oneway_ = t.value(); break;
-        case cista::hash("parking"): parking_ = t.value(); break;
-        case cista::hash("place"): place_ = t.value(); break;
-        case cista::hash("power"): power_ = t.value(); break;
-        case cista::hash("railway"): railway_ = t.value(); break;
-        case cista::hash("religion"): religion_ = t.value(); break;
-        case cista::hash("shop"): shop_ = t.value(); break;
-        case cista::hash("sport"): sport_ = t.value(); break;
-        case cista::hash("telescope:type"): telescope_type_ = t.value(); break;
-        case cista::hash("tourism"): tourism_ = t.value(); break;
-        case cista::hash("tower:construction"): tower_construction_ = t.value(); break;
-        case cista::hash("tower:type"): tower_type_ = t.value(); break;
-        case cista::hash("vending"): vending_ = t.value(); break;
-        case cista::hash("waterway"): waterway_ = t.value(); break;
+    for (auto const& [key, value] : tags) {
+      switch (cista::hash(std::string_view{key})) {
+        case cista::hash("access"): access_ = value; break;
+        case cista::hash("advertising"): advertising_ = value; break;
+        case cista::hash("aerialway"): aerialway_ = value; break;
+        case cista::hash("aeroway"): aeroway_ = value; break;
+        case cista::hash("amenity"): amenity_ = value; break;
+        case cista::hash("artwork_type"): artwork_type_ = value; break;
+        case cista::hash("barrier"): barrier_ = value; break;
+        case cista::hash("capital"): capital_ = value; break;
+        case cista::hash("castle_type"): castle_type_ = value; break;
+        case cista::hash("diplomatic"): diplomatic_ = value; break;
+        case cista::hash("emergency"): emergency_ = value; break;
+        case cista::hash("entrance"): entrance_ = value; break;
+        case cista::hash("ford"): ford_ = value; break;
+        case cista::hash("generator:method"): generator_method_ = value; break;
+        case cista::hash("generator:source"): generator_source_ = value; break;
+        case cista::hash("golf"): golf_ = value; break;
+        case cista::hash("highway"): highway_ = value; break;
+        case cista::hash("historic"): historic_ = value; break;
+        case cista::hash("information"): information_ = value; break;
+        case cista::hash("leisure"): leisure_ = value; break;
+        case cista::hash("man_made"): man_made_ = value; break;
+        case cista::hash("memorial"): memorial_ = value; break;
+        case cista::hash("military"): military_ = value; break;
+        case cista::hash("mountain_pass"): mountain_pass_ = value; break;
+        case cista::hash("natural"): natural_ = value; break;
+        case cista::hash("office"): office_ = value; break;
+        case cista::hash("oneway"): oneway_ = value; break;
+        case cista::hash("parking"): parking_ = value; break;
+        case cista::hash("place"): place_ = value; break;
+        case cista::hash("power"): power_ = value; break;
+        case cista::hash("railway"): railway_ = value; break;
+        case cista::hash("religion"): religion_ = value; break;
+        case cista::hash("shop"): shop_ = value; break;
+        case cista::hash("sport"): sport_ = value; break;
+        case cista::hash("telescope:type"): telescope_type_ = value; break;
+        case cista::hash("tourism"): tourism_ = value; break;
+        case cista::hash("tower:construction"): tower_construction_ = value; break;
+        case cista::hash("tower:type"): tower_type_ = value; break;
+        case cista::hash("vending"): vending_ = value; break;
+        case cista::hash("waterway"): waterway_ = value; break;
         default: break;
       }
     }

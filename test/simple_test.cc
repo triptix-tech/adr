@@ -5,7 +5,6 @@
 #include "fmt/core.h"
 
 #include "adr/adr.h"
-#include "adr/cache.h"
 #include "adr/ngram.h"
 #include "adr/normalize.h"
 #include "adr/score.h"
@@ -152,6 +151,7 @@ TEST(adr, score_test) {
   auto buf = adr::utf8_normalize_buf_t{};
   auto mem = std::string{};
   auto s_tokens_mem = std::vector<std::string_view>{};
+  auto q_tokens_mem = std::vector<std::string_view>{};
   //  EXPECT_EQ(1,
   //            adr::get_match_score("Landkreis Aschaffenburg",
   //                                 "mainaschaff aschaffenburg", sift4_dist,
@@ -241,10 +241,11 @@ TEST(adr, score_test) {
   //           buf));
 
   EXPECT_EQ(1, adr::get_match_score("Darmstadt", "darmstadt", sift4_dist, buf,
-                                    mem, s_tokens_mem));
+                                    mem, s_tokens_mem, q_tokens_mem));
 
   EXPECT_EQ(1, adr::get_match_score("Darmstadt,ZOB Zweifalltorweg", "darmstadt",
-                                    sift4_dist, buf, mem, s_tokens_mem));
+                                    sift4_dist, buf, mem, s_tokens_mem,
+                                    q_tokens_mem));
 
   // EXPECT_EQ(1, adr::get_match_score("bikebox arnulf-klett-platz anlage a",
   //                                   "arnulf klett platz", sift4_dist, buf));

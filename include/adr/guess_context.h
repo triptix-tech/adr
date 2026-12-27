@@ -10,7 +10,6 @@
 #include "ankerl/cista_adapter.h"
 
 #include "adr/area_set.h"
-#include "adr/cache.h"
 #include "adr/ngram.h"
 #include "adr/normalize.h"
 #include "adr/sift4.h"
@@ -105,21 +104,18 @@ struct match_item {
 };
 
 struct guess_context {
-  explicit guess_context(cache& cache) : cache_{cache} {}
-
   void resize(typeahead const&);
 
   utf8_normalize_buf_t normalize_buf_;
   std::string phrase_mem_;
   std::vector<sift_offset> sift4_offset_arr_;
   std::vector<std::string_view> s_tokens_mem_;
+  std::vector<std::string_view> q_tokens_mem_;
 
   std::vector<phrase> phrases_;
   std::vector<suggestion> suggestions_;
 
-  //  cista::raw::vector_map<string_idx_t, std::uint8_t> string_match_counts_;
-
-  adr::cache& cache_;
+  string_match_count_vector_t string_match_counts_;
 
   std::vector<cos_sim_match> string_matches_;
 

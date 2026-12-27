@@ -3,8 +3,7 @@
 #include <array>
 #include <string_view>
 
-#include "osmium/osm/location.hpp"
-
+#include "geo/fixed_latlng.h"
 #include "geo/latlng.h"
 
 #include "tg.h"
@@ -94,29 +93,23 @@ constexpr bool allows(filter_type const filter, filter_type const flag) {
 
 struct coordinates {
   friend std::ostream& operator<<(std::ostream& out, coordinates const& c) {
-    auto const l = c.as_location();
-    return out << '(' << l.lat() << ", " << l.lon() << ')';
+    return out << '(' << c.lat() << ", " << c.lon() << ')';
   }
 
-  static coordinates from_location(osmium::Location const& l) {
+  static coordinates from_location(geo::fixed_latlng const& l) {
     return {.lat_ = l.y(), .lng_ = l.x()};
   }
 
   static coordinates from_latlng(geo::latlng const& x) {
-    return from_location(osmium::Location{x.lng(), x.lat()});
+    return from_location(geo::fixed_latlng::from_latlng(x));
   }
 
-  osmium::Location as_location() const { return osmium::Location{lng_, lat_}; }
-
-  geo::latlng as_latlng() const {
-    auto const l = as_location();
-    return {l.lat(), l.lon()};
-  }
+  geo::latlng as_latlng() const { return {lat(), lon()}; }
 
   operator geo::latlng() const { return as_latlng(); }
 
-  double lat() const { return as_location().lat(); }
-  double lon() const { return as_location().lon(); }
+  double lat() const { return geo::fixed_latlng::fix_to_double(lat_); }
+  double lon() const { return geo::fixed_latlng::fix_to_double(lng_); }
 
   std::int32_t lat_, lng_;
 };

@@ -1,6 +1,10 @@
 #include "adr/area_database.h"
 
+#include <cmath>
+#include <algorithm>
 #include <ranges>
+#include <tuple>
+#include <utility>
 
 #include "cista/containers/nvec.h"
 
@@ -15,13 +19,14 @@
 
 #include "geo/box.h"
 
+#include "osm/assembler/assembler_types.h"
+
 #include "rtree.h"
 
 #include "tg.h"
 
 #include "adr/typeahead.h"
 
-namespace osm = osmium;
 namespace fs = std::filesystem;
 namespace v = std::ranges::views;
 
@@ -29,6 +34,11 @@ namespace adr {
 
 using inner_rings_t = mm_nvec<area_idx_t, coordinates, 3U>;
 using outer_rings_t = mm_nvec<area_idx_t, coordinates, 2U>;
+
+struct area_box {
+  geo::box box_;
+  area_idx_t area_;
+};
 
 tg_ring* convert_ring(std::vector<tg_point>& ring_tmp, auto&& osm_ring) {
   ring_tmp.clear();
@@ -61,6 +71,7 @@ struct area_database::impl {
       auto mutex = std::mutex{};
 
       idx_.resize(outer_rings_.size());
+      boxes_.resize(outer_rings_.size());
       utl::parallel_for_run_threadlocal<tmp>(
           outer_rings_.size(), [&](tmp& tmp, std::size_t const i) {
             tmp.polys_tmp_.clear();
@@ -93,20 +104,16 @@ struct area_database::impl {
               }
             }
 
-            auto const min_corner = box.min_.lnglat();
-            auto const max_corner = box.max_.lnglat();
-
             idx_[i] = tg_geom_new_multipolygon(
                 tmp.polys_tmp_.data(), static_cast<int>(tmp.polys_tmp_.size()));
+            boxes_[i] = {.box_ = box, .area_ = area_idx};
 
             {
               auto const lock = std::scoped_lock{mutex};
               utl::concat(polys_to_free_, tmp.polys_tmp_);
-              rtree_insert(rtree_, min_corner.data(), max_corner.data(),
-                           reinterpret_cast<void*>(
-                               static_cast<std::uintptr_t>(to_idx(area_idx))));
             }
           });
+      build_rtree();
     }
   }
 
@@ -147,32 +154,48 @@ struct area_database::impl {
     });
   }
 
-  void add_area(area_idx_t const area_idx, osm::Area const& area) {
+  void add_area(area_idx_t const area_idx, osm::polygon_area const& area) {
     polys_tmp_.clear();
 
-    auto const nodes_to_coordinates = [](auto&& n) {
+    auto outers = std::vector<std::span<osm::node_ref const>>{};
+    auto inners = std::vector<std::vector<std::span<osm::node_ref const>>>{};
+    for (auto const& ap : area.area_) {
+      auto const outer = ap.get_outer();
+      if (outer.empty()) {
+        continue;
+      }
+      outers.push_back(outer);
+      auto& outer_inners = inners.emplace_back();
+      for (auto i = 0U; i + 1U < ap.offsets_.size(); ++i) {
+        if (auto const inner = ap.get_inner_at(i); !inner.empty()) {
+          outer_inners.push_back(inner);
+        }
+      }
+    }
+
+    auto const nodes_to_coordinates = [](osm::node_ref const& n) {
       return coordinates::from_location(n.location());
     };
-    auto const ring_to_coordinates = [&](auto&& r) {
+    auto const ring_to_coordinates = [&](std::span<osm::node_ref const> r) {
       return r | v::transform(nodes_to_coordinates);
     };
 
     assert(area_idx == outer_rings_.size());
     assert(area_idx == inner_rings_.size());
-    outer_rings_.emplace_back(area.outer_rings() |
-                              v::transform(ring_to_coordinates));
-    inner_rings_.emplace_back(area.outer_rings() | v::transform([&](auto&& r) {
-                                return area.inner_rings(r) |
+    outer_rings_.emplace_back(outers | v::transform(ring_to_coordinates));
+    inner_rings_.emplace_back(inners | v::transform([&](auto const& rings) {
+                                return rings |
                                        v::transform(ring_to_coordinates);
                               }));
 
-    for (auto const [outer_idx, outer_ring] :
-         utl::enumerate(area.outer_rings())) {
+    for (auto const [outer_idx, outer_ring] : utl::enumerate(outers)) {
       inner_tmp_.clear();
-      for (auto const& inner_ring : area.inner_rings(outer_ring)) {
-        inner_tmp_.emplace_back(convert_ring(ring_tmp_, inner_ring));
+      for (auto const inner_ring : inners[outer_idx]) {
+        inner_tmp_.emplace_back(
+            convert_ring(ring_tmp_, ring_to_coordinates(inner_ring)));
       }
-      auto const outer = convert_ring(ring_tmp_, outer_ring);
+      auto const outer =
+          convert_ring(ring_tmp_, ring_to_coordinates(outer_ring));
       polys_tmp_.emplace_back(tg_poly_new(outer, inner_tmp_.data(),
                                           static_cast<int>(inner_tmp_.size())));
       for (auto const r : inner_tmp_) {
@@ -187,17 +210,33 @@ struct area_database::impl {
       tg_poly_free(p);
     }
 
-    for (auto const& outer : area.outer_rings()) {
-      auto const outer_env = outer.envelope();
-      auto const min_corner = std::array<double, 2U>{
-          outer_env.bottom_left().lon(), outer_env.bottom_left().lat()};
-      auto const max_corner = std::array<double, 2U>{
-          outer_env.top_right().lon(), outer_env.top_right().lat()};
-
-      rtree_insert(
-          rtree_, min_corner.data(), max_corner.data(),
-          reinterpret_cast<void*>(static_cast<std::size_t>(to_idx(area_idx))));
+    for (auto const outer : outers) {
+      auto outer_env = geo::box{};
+      for (auto const c : ring_to_coordinates(outer)) {
+        outer_env.extend(c);
+      }
+      boxes_.push_back({.box_ = outer_env, .area_ = area_idx});
     }
+  }
+
+  void build_rtree() {
+    std::ranges::sort(boxes_, {}, [](area_box const& b) {
+      auto const& min = b.box_.min_;
+      auto const& max = b.box_.max_;
+      return std::tuple{
+          std::ilogb((max.lat() - min.lat()) * (max.lng() - min.lng())),
+          geo::morton_encode(
+              {(min.lat() + max.lat()) / 2.0, (min.lng() + max.lng()) / 2.0}),
+          b.area_};
+    });
+    for (auto const& b : boxes_) {
+      auto const min_corner = b.box_.min_.lnglat();
+      auto const max_corner = b.box_.max_.lnglat();
+      rtree_insert(rtree_, min_corner.data(), max_corner.data(),
+                   reinterpret_cast<void*>(
+                       static_cast<std::uintptr_t>(to_idx(b.area_))));
+    }
+    boxes_ = {};
   }
 
   bool is_within(coordinates const c, area_idx_t const area) const {
@@ -221,6 +260,7 @@ struct area_database::impl {
 
   std::vector<tg_geom*> idx_;
   std::vector<tg_poly*> polys_to_free_;
+  std::vector<area_box> boxes_;
 };
 
 area_database::area_database(std::filesystem::path p,
@@ -232,13 +272,16 @@ area_database& area_database::operator=(adr::area_database&&) = default;
 
 area_database::~area_database() = default;
 
+void area_database::build_rtree() { impl_->build_rtree(); }
+
 void area_database::lookup(typeahead const& t,
                            coordinates const c,
                            basic_string<area_idx_t>& rtree_results) const {
   impl_->lookup(t, c, rtree_results);
 }
 
-void area_database::add_area(area_idx_t const area_idx, osm::Area const& area) {
+void area_database::add_area(area_idx_t const area_idx,
+                             osm::polygon_area const& area) {
   impl_->add_area(area_idx, area);
 }
 

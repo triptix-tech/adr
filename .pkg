@@ -1,11 +1,11 @@
-[osmium]
-  url=git@github.com:motis-project/libosmium.git
-  branch=master
-  commit=6e6d6b3081cc8bdf25dda89730e25c36eb995516
+[osm]
+  url=git@github.com:motis-project/osm.git
+  branch=dev
+  commit=ae912843c850070dc22b63572a4a64f9d88273cf
 [geo]
   url=git@github.com:motis-project/geo.git
   branch=master
-  commit=de5a3586871b8b76a487d42fcc673c9487a1e233
+  commit=bd4ef9f711b146852e30e2fa68f5dbf9546d32bc
 [cista]
   url=git@github.com:felixguendling/cista.git
   branch=master
@@ -17,7 +17,7 @@
 [utl]
   url=git@github.com:motis-project/utl.git
   branch=master
-  commit=a63d8c1822293b8f18dc0418905c3c21067aa051
+  commit=d61ed1258dd43f4b81bf8608ef267b626a405f55
 [protozero]
   url=git@github.com:motis-project/protozero.git
   branch=master
@@ -33,11 +33,7 @@
 [unordered_dense]
   url=git@github.com:motis-project/unordered_dense.git
   branch=main
-  commit=e9e0577fcb082fc660fd548946f92c42fc85a9fa
-[tiles]
-  url=git@github.com:motis-project/tiles.git
-  branch=master
-  commit=8257a1dc804c1bdf699554691ba565e68e6ff255
+  commit=2c7230ae7f9c30849a5b089fb4a5d11896b45dcf
 [FTXUI]
   url=git@github.com:ArthurSonzogni/FTXUI.git
   branch=main
@@ -53,11 +49,11 @@
 [tg]
   url=git@github.com:triptix-tech/tg.git
   branch=main
-  commit=20c0f298b8ce58de29a790290f44dca7c4ecc364
+  commit=bb7f74e8a0f4c1545f37f11e7c198f32f8d0126a
 [rtree.c]
   url=git@github.com:triptix-tech/rtree.c.git
   branch=master
-  commit=498f993c38e80f21d55ab72f14675b72fca991cc
+  commit=855982edf7efbba1798bacfea12997bf541f5661
 [fmt]
   url=git@github.com:motis-project/fmt.git
   branch=master
@@ -78,11 +74,3 @@
   url=git@github.com:kainjow/Mustache.git
   branch=master
   commit=3f654942a70c46a775070d7a09ca7acfa3e205b7
-[Nominatim]
-  url=git@github.com:triptix-tech/Nominatim.git
-  branch=master
-  commit=c0c8a26c3915c928ff5fcc2a78e47e851603a06b
-[oneTBB]
-  url=git@github.com:motis-project/oneTBB.git
-  branch=master
-  commit=cda5d37ce8303c58ac506259387e75de4ffcf26b

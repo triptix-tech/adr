@@ -3,7 +3,6 @@
 #include "utl/helpers/algorithm.h"
 
 #include "adr/adr.h"
-#include "adr/cache.h"
 #include "adr/guess_context.h"
 #include "adr/import_context.h"
 #include "adr/ngram.h"
@@ -32,8 +31,7 @@ TEST(adr, guess_cyrillic_exact_match) {
   t.get_or_create_string(ictx, "Aschaffenburg");
   t.build_ngram_index();
 
-  auto cache = adr::cache{t.strings_.size(), 100U};
-  auto ctx = adr::guess_context{cache};
+  auto ctx = adr::guess_context{};
   ctx.resize(t);
 
   t.guess<false>(adr::normalize("Индже войвода"), ctx);
@@ -50,8 +48,7 @@ TEST(adr, addr_place_block_address) {
   adr::extract("test/SlaveikovBurgas.osm.pbf", "adr_slaveikov", "/tmp");
   auto const t = adr::read("adr_slaveikov/t.bin");
 
-  auto cache = adr::cache{t->strings_.size(), 100U};
-  auto ctx = adr::guess_context{cache};
+  auto ctx = adr::guess_context{};
   ctx.resize(*t);
 
   auto const langs =
@@ -75,8 +72,7 @@ TEST(adr, extract_and_suggest_cyrillic) {
   adr::extract("test/IndzheVoyvoda.osm.pbf", "adr_indzhe", "/tmp");
   auto const t = adr::read("adr_indzhe/t.bin");
 
-  auto cache = adr::cache{t->strings_.size(), 100U};
-  auto ctx = adr::guess_context{cache};
+  auto ctx = adr::guess_context{};
   ctx.resize(*t);
 
   auto const langs =

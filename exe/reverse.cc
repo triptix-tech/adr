@@ -87,8 +87,6 @@ int main(int ac, char** av) {
     lang_indices.push_back(l_idx);
   }
 
-  auto cache = adr::cache{t->strings_.size(), 1000U};
-  auto ctx = adr::guess_context{cache};
   auto areas = adr::basic_string<adr::area_idx_t>{};
 
   for (auto i = 0U; i != guess.size(); i += 2U) {

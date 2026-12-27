@@ -165,7 +165,8 @@ inline score_t get_match_score(
     std::vector<sift_offset>& sift4_offset_arr,
     utf8_normalize_buf_t& tmp,
     std::string& mem,
-    std::vector<std::string_view>& s_tokens_mem) {
+    std::vector<std::string_view>& s_tokens_mem,
+    std::vector<std::string_view>& q_tokens) {
   if (s.empty() || p_token.empty()) {
     return kNoMatch;
   }
@@ -187,7 +188,7 @@ inline score_t get_match_score(
       },
       ' ', '-', ',', ';', '-', '/', '(', ')', '.');
 
-  auto q_tokens = std::vector<std::string_view>{};
+  q_tokens.clear();
   for_each_token(
       p_token,
       [&, c = 0U](std::string_view q) mutable {

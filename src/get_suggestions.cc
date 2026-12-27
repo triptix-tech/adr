@@ -96,7 +96,7 @@ void activate_areas(typeahead const& t,
                 .view();
         auto const lang_match_score = get_match_score(
             area_name, area_p.s_, ctx.sift4_offset_arr_, ctx.normalize_buf_,
-            ctx.phrase_mem_, ctx.s_tokens_mem_);
+            ctx.phrase_mem_, ctx.s_tokens_mem_, ctx.q_tokens_mem_);
         if (lang_match_score < score) {
           score = lang_match_score;
           lang = static_cast<std::uint8_t>(lang_idx);
@@ -142,9 +142,10 @@ void match_streets(token_bitmask_t const all_tokens_mask,
           continue;
         }
 
-        auto const hn_score = get_match_score(
-            t.strings_[hn].view(), p.s_, ctx.sift4_offset_arr_,
-            ctx.normalize_buf_, ctx.phrase_mem_, ctx.s_tokens_mem_);
+        auto const hn_score =
+            get_match_score(t.strings_[hn].view(), p.s_, ctx.sift4_offset_arr_,
+                            ctx.normalize_buf_, ctx.phrase_mem_,
+                            ctx.s_tokens_mem_, ctx.q_tokens_mem_);
         if (hn_score == kNoMatch) {
           trace("[{}] {} HOUSENUMBER: {} vs {} no match", street,
                 t.strings_[t.street_names_[street][kDefaultLangIdx]].view(),
@@ -500,7 +501,8 @@ void compute_string_phrase_match_scores(guess_context& ctx,
     for (auto const [j, p] : utl::enumerate(ctx.phrases_)) {
       ctx.string_phrase_match_scores_[i][j] = get_match_score(
           t.strings_[m.idx_].view(), p.s_, ctx.sift4_offset_arr_,
-          ctx.normalize_buf_, ctx.phrase_mem_, ctx.s_tokens_mem_);
+          ctx.normalize_buf_, ctx.phrase_mem_, ctx.s_tokens_mem_,
+          ctx.q_tokens_mem_);
     }
   }
   UTL_STOP_TIMING(t);

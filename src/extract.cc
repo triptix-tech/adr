@@ -1,17 +1,12 @@
 #include <cista/mmap.h>
 
+#include <cstdlib>
+#include <ranges>
+#include <string_view>
+
 #include "fmt/std.h"
 
 #include "cista/io.h"
-
-#include "oneapi/tbb/parallel_pipeline.h"
-
-#include "osmium/area/assembler.hpp"
-#include "osmium/area/multipolygon_manager.hpp"
-#include "osmium/handler/node_locations_for_ways.hpp"
-#include "osmium/index/map/flex_mem.hpp"
-#include "osmium/io/pbf_input.hpp"
-#include "osmium/io/xml_input.hpp"
 
 #include "utl/enumerate.h"
 #include "utl/helpers/algorithm.h"
@@ -20,193 +15,126 @@
 #include "utl/timer.h"
 #include "utl/timing.h"
 #include "utl/to_vec.h"
+#include "utl/verify.h"
 #include "utl/zip.h"
 
-#include "tiles/osm/hybrid_node_idx.h"
-#include "tiles/util_parallel.h"
+#include "osm/assembler.h"
+#include "osm/hnidx/hybrid_node_index.h"
+#include "osm/mp_manager.h"
+#include "osm/parse_blocks.h"
+#include "osm/raw_reader.h"
 
 #include "adr/area_database.h"
 #include "adr/import_context.h"
 #include "adr/reverse.h"
 #include "adr/typeahead.h"
 
-namespace osm = osmium;
-namespace osm_io = osmium::io;
-namespace osm_rel = osmium::relations;
-namespace osm_eb = osmium::osm_entity_bits;
-namespace osm_area = osmium::area;
-namespace osm_mem = osmium::memory;
-
 namespace adr {
+
+bool is_street_place_or_address(osm::way const& w, osm_tags const& tags) {
+  return !w.nodes().empty() && (tags.name_ || tags.house_number_) &&
+         !tags.public_transport_ && !tags.electrified_ && !tags.railway_ &&
+         !tags.waterway_ && tags.information_ != "board" && !tags.tunnel_ &&
+         tags.amenity_ != "toilets" && tags.natural_ != "wood" &&
+         tags.leisure_ != "playground" && tags.access_ != "false" &&
+         tags.amenity_ != "taxi" &&
+         (tags.power_ != "substation" || tags.substation_ == "transmission" ||
+          tags.substation_ == "distribution");
+}
+
+bool is_place_or_address(osm_tags const& tags) {
+  return (tags.name_ || tags.house_number_) && tags.natural_ != "tree" &&
+         tags.natural_ != "tree_stump" && tags.emergency_ != "fire_hydrant" &&
+         !tags.public_transport_ && /* stops from timetable */
+         !tags.highway_ && /* named motorway_junction */
+         !tags.electrified_ && !tags.railway_ && tags.information_ != "board" &&
+         !tags.waterway_ && !tags.tunnel_ && tags.amenity_ != "toilets" &&
+         tags.natural_ != "wood" && !tags.traffic_sign_ &&
+         tags.building_ != "industrial" && tags.amenity_ != "bicycle_rental" &&
+         tags.leisure_ != "playground" && tags.access_ != "false" &&
+         tags.amenity_ != "taxi" &&
+         (tags.power_ != "substation" || tags.substation_ == "transmission" ||
+          tags.substation_ == "distribution");
+}
+
+struct tagged_node {
+  std::int64_t id_;
+  osm::location pos_;
+  osm_tags tags_;
+};
+
+struct tagged_way {
+  osm_tags tags_;
+  bool is_street_place_or_address_{false};
+  bool is_area_{false};
+};
+
+std::int64_t to_area_id(std::int64_t const id, osm::member_type const type) {
+  auto const area_id =
+      std::abs(id) * 2 + (type == osm::member_type::kRelation ? 1 : 0);
+  return id < 0 ? -area_id : area_id;
+}
+
+bool matches_area_filter(osm_tags const& tags) {
+  return tags.timezone_ || tags.boundary_ == "postal_code" ||
+         tags.boundary_ == "administrative" || tags.name_ || tags.house_number_;
+}
+
+bool is_area_relation(osm_tags const& tags) {
+  return (tags.type_ == "multipolygon" || tags.type_ == "boundary") &&
+         matches_area_filter(tags);
+}
+
+bool is_area_way(osm::way const& w, osm_tags const& tags) {
+  return (tags.timezone_ || tags.boundary_) && w.nodes().size() > 3U &&
+         w.nodes().front().location().is_set() &&
+         w.nodes().back().location().is_set() &&
+         w.nodes().front().location() == w.nodes().back().location() &&
+         tags.area_ != "no" && matches_area_filter(tags);
+}
+
+bool has_invalid_location(osm::way const& w) {
+  return utl::any_of(
+      w.nodes(), [](osm::node_ref const& n) { return !n.location().valid(); });
+}
+
+bool is_associated_street(osm_tags const& tags) {
+  return tags.type_ == "associatedStreet" && tags.name_.has_value();
+}
 
 // Street names of the "house" members of associatedStreet relations. Collected
 // in the first pass, then only read: lookups from the parallel second pass are
 // safe.
-struct associated_streets : public osmium::handler::Handler {
-  using id_map =
-      import_context::raw_hash_map<osmium::object_id_type, std::uint32_t>;
+struct associated_streets {
+  using id_map = import_context::raw_hash_map<std::int64_t, std::uint32_t>;
 
-  void relation(osmium::Relation const& r) {
-    auto const& tags = r.tags();
-    auto const name = tags["name"];
-    if (name == nullptr || !tags.has_tag("type", "associatedStreet")) {
-      return;
-    }
+  void relation(osm::owned_relation const& r) {
     auto const name_idx = static_cast<std::uint32_t>(names_.size());
-    names_.emplace_back(name);
-    for (auto const& m : r.members()) {
-      if (std::string_view{m.role()} != "house") {
+    names_.emplace_back(*osm_tags{r.tags_}.name_);
+    for (auto const& m : r.members_) {
+      if (m.role_ != "house") {
         continue;
       }
-      switch (m.type()) {
-        case osmium::item_type::node: nodes_.emplace(m.ref(), name_idx); break;
-        case osmium::item_type::way: ways_.emplace(m.ref(), name_idx); break;
-        case osmium::item_type::relation:
-          relations_.emplace(m.ref(), name_idx);
+      switch (m.type_) {
+        case osm::member_type::kNode: nodes_.emplace(m.ref_, name_idx); break;
+        case osm::member_type::kWay: ways_.emplace(m.ref_, name_idx); break;
+        case osm::member_type::kRelation:
+          relations_.emplace(m.ref_, name_idx);
           break;
-        default: break;
       }
     }
   }
 
-  char const* get(id_map const& members,
-                  osmium::object_id_type const id) const {
+  std::optional<std::string_view> get(id_map const& members,
+                                      std::int64_t const id) const {
     auto const it = members.find(id);
-    return it == end(members) ? nullptr : names_[it->second].c_str();
+    return it == end(members)
+               ? std::nullopt
+               : std::optional{std::string_view{names_[it->second]}};
   }
 
   std::vector<std::string> names_;
   id_map nodes_, ways_, relations_;
-};
-
-struct feature_handler : public osmium::handler::Handler {
-  feature_handler(area_database& area_db,
-                  typeahead& t,
-                  reverse& r,
-                  import_context& ctx,
-                  std::mutex& areas_mutex,
-                  associated_streets const& associated)
-      : area_db_{area_db},
-        t_{t},
-        r_{r},
-        ctx_{ctx},
-        areas_mutex_{areas_mutex},
-        associated_{associated} {}
-
-  void way(osmium::Way const& w) {
-    if (!w.nodes().empty()) {
-      auto const& tags = w.tags();
-      if (!tags.has_key("public_transport") && !tags.has_key("electrified") &&
-          !tags.has_key("railway") && !tags.has_key("waterway") &&
-          !tags.has_tag("information", "board") && !tags.has_key("tunnel") &&
-          !tags.has_tag("amenity", "toilets") &&
-          !tags.has_tag("natural", "wood") &&
-          !tags.has_tag("leisure", "playground") &&
-          !tags.has_tag("access", "false") &&
-          !tags.has_tag("amenity", "taxi") &&
-          (!tags.has_tag("power", "substation") ||
-           tags.has_tag("substation", "transmission") ||
-           tags.has_tag("substation", "distribution"))) {
-        if (tags.has_key("highway")) {
-          auto const street =
-              t_.add_street(ctx_, tags, w.nodes().front().location());
-          if (street != street_idx_t::invalid()) {
-            r_.add_street(ctx_, street, w);
-          }
-        } else {
-          t_.add_place(ctx_, w.id(), true, tags, w.nodes().front().location());
-        }
-        t_.add_address(ctx_, tags, w.nodes().front().location(),
-                       associated_.get(associated_.ways_, w.id()));
-      }
-    }
-  }
-
-  void node(osmium::Node const& n) {
-    auto const& tags = n.tags();
-    if (!tags.has_tag("natural", "tree") &&
-        !tags.has_tag("natural", "tree_stump") &&
-        !tags.has_tag("emergency", "fire_hydrant") &&
-        !tags.has_key("public_transport") && /* stops from timetable */
-        !tags.has_key("highway") && /* named motorway_junction */
-        !tags.has_key("electrified") && !tags.has_key("railway") &&
-        !tags.has_tag("information", "board") && !tags.has_key("waterway") &&
-        !tags.has_key("tunnel") && !tags.has_tag("amenity", "toilets") &&
-        !tags.has_tag("natural", "wood") && !tags.has_key("traffic_sign") &&
-        !tags.has_tag("building", "industrial") &&
-        !tags.has_tag("amenity", "bicycle_rental") &&
-        !tags.has_tag("leisure", "playground") &&
-        !tags.has_tag("access", "false") && !tags.has_tag("amenity", "taxi") &&
-        (!tags.has_tag("power", "substation") ||
-         tags.has_tag("substation", "transmission") ||
-         tags.has_tag("substation", "distribution"))) {
-      t_.add_address(ctx_, tags, n.location(),
-                     associated_.get(associated_.nodes_, n.id()));
-      t_.add_place(ctx_, n.id(), false, tags, n.location());
-    }
-  }
-
-  void area(osmium::Area const& a) {
-    auto const& tags = a.tags();
-
-    if (tags.has_key("timezone") || tags.has_key("boundary")) {
-      if (tags.has_key("timezone") && !tags.has_key("admin_level")) {
-        std::clog << a.id() << ": " << tags.get_value_by_key("timezone")
-                  << "\n";
-        auto const tz_area_idx = t_.add_timezone_area(ctx_, a.tags());
-        if (tz_area_idx != area_idx_t::invalid()) {
-          area_db_.add_area(tz_area_idx, a);
-        }
-        return;
-      }
-
-      auto const env = a.envelope();
-      if (!env.valid() ||
-          ((!tags.has_key("admin_level") || !tags.has_key("name")) &&
-           !tags.has_key("postal_code"))) {
-        return;
-      }
-
-      auto const lock = std::scoped_lock{areas_mutex_};
-
-      auto const admin_area_idx = t_.add_admin_area(ctx_, a.tags());
-      if (admin_area_idx != area_idx_t::invalid()) {
-        if (tags.has_key("timezone")) {
-          std::clog << a.id() << ": " << tags.get_value_by_key("timezone")
-                    << "\n";
-        }
-        area_db_.add_area(admin_area_idx, a);
-      }
-
-      auto const postal_code_area_idx = t_.add_postal_code_area(ctx_, a.tags());
-      if (postal_code_area_idx != area_idx_t::invalid()) {
-        area_db_.add_area(postal_code_area_idx, a);
-      }
-      return;
-    }
-    if (a.from_way()) {
-      return;
-    }
-    auto const ring_it = a.outer_rings().begin();
-    if (ring_it == a.outer_rings().end()) {
-      return;
-    }
-    auto const loc = ring_it->front().location();
-
-    t_.add_address(ctx_, tags, loc,
-                   associated_.get(associated_.relations_, a.orig_id()));
-
-    if (tags.has_key("name")) {
-      t_.add_place(ctx_, a.id(), true, tags, loc);
-    }
-  }
-
-  area_database& area_db_;
-  typeahead& t_;
-  reverse& r_;
-  import_context& ctx_;
-  std::mutex& areas_mutex_;
-  associated_streets const& associated_;
 };
 
 void extract(std::filesystem::path const& in_path,
@@ -215,106 +143,229 @@ void extract(std::filesystem::path const& in_path,
   auto ec = std::error_code{};
   std::filesystem::create_directories(out_path, ec);
 
-  auto input_file = osm_io::File{};
-  auto file_size = std::size_t{0U};
-  try {
-    input_file = osm_io::File{in_path.generic_string()};
-    file_size =
-        osm_io::Reader{input_file, osmium::io::read_meta::no}.file_size();
-  } catch (...) {
-    fmt::print("load_osm failed [file={}]\n", in_path);
-    throw;
-  }
+  utl::verify(std::filesystem::exists(in_path), "load_osm failed [file={}]",
+              in_path);
+  auto const pbf = osm::pbf_file{in_path.generic_string()};
 
   auto pt = utl::get_active_progress_tracker_or_activate("import");
-  pt->status("Load OSM").out_mod(3.F).in_high(2 * file_size);
-
-  auto const filter = osm::TagsFilter{}
-                          .add_rule(true, "timezone")
-                          .add_rule(true, "boundary", "postal_code")
-                          .add_rule(true, "boundary", "administrative")
-                          .add_rule(true, "name")
-                          .add_rule(true, "addr:housenumber");
+  pt->status("Load OSM").out_mod(3.F);
 
   auto area_db = area_database{out_path, cista::mmap::protection::WRITE};
   auto node_idx =
-      tiles::hybrid_node_idx{cista::mmap{tmp_dname.generic_string().c_str(),
-                                         cista::mmap::protection::TMPFILE},
-                             cista::mmap{tmp_dname.generic_string().c_str(),
-                                         cista::mmap::protection::TMPFILE}};
-  auto mp_manager = osm_area::MultipolygonManager<osm_area::Assembler>{
-      osm_area::Assembler::config_type{}, filter};
+      osm::hybrid_node_idx{cista::mmap{tmp_dname.generic_string().c_str(),
+                                       cista::mmap::protection::TMPFILE},
+                           cista::mmap{tmp_dname.generic_string().c_str(),
+                                       cista::mmap::protection::TMPFILE}};
+  auto mp = osm::polygon_manager{};
   auto associated = associated_streets{};
 
+  // ======
+  // PASS 1
+  // ------
   {  // Collect node coordinates.
-    pt->status("Load OSM / Pass 1");
-    auto node_idx_builder = tiles::hybrid_node_idx_builder{node_idx};
+    pt->status("Load OSM / Pass 1")
+        .in_high(pbf.blocks_.size())
+        .out_bounds(0.F, 50.F);
 
-    auto reader = osm_io::Reader{input_file, osm_eb::node | osm_eb::relation,
-                                 osmium::io::read_meta::no};
-    while (auto buffer = reader.read()) {
-      pt->update(reader.offset());
-      osm::apply(buffer, node_idx_builder, mp_manager, associated);
-    }
-    reader.close();
+    struct pass1_ctx {
+      osm::hybrid_block_encoder enc_;
+      osm::hybrid_block nodes_;
+      std::vector<osm::owned_relation> associated_streets_;
+    };
 
-    mp_manager.prepare_for_lookup();
-    std::clog << "Multipolygon Manager Memory:\n";
-    osm_rel::print_used_memory(std::clog, mp_manager.used_memory());
-
-    node_idx_builder.finish();
-    std::clog << "Hybrid Node Index Statistics:\n";
-    node_idx_builder.dump_stats();
+    auto node_idx_merger = osm::hybrid_block_merger{node_idx};
+    osm::parallel_reader{pbf}
+        .on_node([](pass1_ctx& ctx, std::int64_t const id,
+                    geo::latlng const& pos, osm::tag_range auto&&) {
+          ctx.enc_.node(osm::node{id, geo::fixed_latlng::from_latlng(pos)});
+        })
+        .on_rel([&](pass1_ctx& ctx, std::int64_t const id,
+                    osm::member_range auto&& members,
+                    osm::tag_range auto&& tags) {
+          auto const f = osm_tags{tags};
+          if (is_area_relation(f)) {
+            mp.save_ways_of_relation(id, members, tags);
+          }
+          if (is_associated_street(f)) {
+            ctx.associated_streets_.emplace_back(id, members, tags);
+          }
+        })
+        .on_flush(
+            [](pass1_ctx& ctx) { ctx.nodes_ = std::move(ctx.enc_).finish(); })
+        .collect([&](pass1_ctx&& ctx) {
+          node_idx_merger.merge(std::move(ctx.nodes_));
+          for (auto const& r : ctx.associated_streets_) {
+            associated.relation(r);
+          }
+        })
+        .progress(pt->update_fn())
+        .run();
+    node_idx_merger.finish();
+    mp.index_relation_members();
   }
 
   auto ctx = import_context{};
   auto t = typeahead{};
   auto r = reverse{out_path, cista::mmap::protection::WRITE};
   t.lang_names_.emplace_back("default");
-  auto areas_mutex = std::mutex{};
   {  // Extract streets, places, and areas.
-    pt->status("Load OSM / Pass 2");
-    auto reader = osm_io::Reader{input_file};
-    auto handler = feature_handler{area_db, t, r, ctx, areas_mutex, associated};
-    oneapi::tbb::parallel_pipeline(
-        std::thread::hardware_concurrency() * 4U,
-        oneapi::tbb::make_filter<void, osm_mem::Buffer>(
-            oneapi::tbb::filter_mode::serial_in_order,
-            [&](oneapi::tbb::flow_control& fc) {
-              auto buf = reader.read();
-              pt->update(reader.file_size() + reader.offset());
-              if (!buf) {
-                fc.stop();
+    pt->status("Load OSM / Pass 2")
+        .in_high(pbf.blocks_.size())
+        .out_bounds(50.F, 100.F);
+
+    struct pass2_ctx : osm::block_owner {
+      std::vector<tagged_node> nodes_;
+      std::vector<osm::way> ways_;
+      std::vector<tagged_way> tagged_ways_;
+      std::vector<osm::owned_relation> relations_;
+      std::vector<osm::polygon_area> relation_areas_;
+    };
+
+    auto const insert_area = [&](osm::polygon_area const& a,
+                                 osm_tags const& tags,
+                                 std::optional<std::string_view> const street) {
+      if (tags.timezone_ || tags.boundary_) {
+        if (tags.timezone_ && !tags.admin_level_) {
+          std::clog << a.origin_id_ << ": " << *tags.timezone_ << "\n";
+          auto const tz_area_idx = t.add_timezone_area(ctx, tags);
+          if (tz_area_idx != area_idx_t::invalid()) {
+            area_db.add_area(tz_area_idx, a);
+          }
+          return;
+        }
+
+        if (!a.valid_ ||
+            ((!tags.admin_level_ || !tags.name_) && !tags.postal_code_)) {
+          return;
+        }
+
+        auto const admin_area_idx = t.add_admin_area(ctx, tags);
+        if (admin_area_idx != area_idx_t::invalid()) {
+          if (tags.timezone_) {
+            std::clog << a.origin_id_ << ": " << *tags.timezone_ << "\n";
+          }
+          area_db.add_area(admin_area_idx, a);
+        }
+
+        auto const postal_code_area_idx = t.add_postal_code_area(ctx, tags);
+        if (postal_code_area_idx != area_idx_t::invalid()) {
+          area_db.add_area(postal_code_area_idx, a);
+        }
+        return;
+      }
+      if (a.from_way_ || !a.valid_) {
+        return;
+      }
+      auto const loc = a.area_.front().get_outer().front().location();
+
+      t.add_address(ctx, tags, loc, street);
+
+      if (tags.name_) {
+        t.add_place(ctx, a.origin_id_, true, tags, loc);
+      }
+    };
+
+    osm::parallel_reader{pbf}
+        .on_node([](pass2_ctx& block, std::int64_t const id,
+                    geo::latlng const& pos, osm::tag_range auto&& tags) {
+          if (std::ranges::begin(tags) == std::ranges::end(tags)) {
+            return;
+          }
+          auto f = osm_tags{tags};
+          if (!is_place_or_address(f)) {
+            return;
+          }
+          block.nodes_.push_back({.id_ = id,
+                                  .pos_ = osm::location::from_latlng(pos),
+                                  .tags_ = std::move(f)});
+        })
+        .on_way([&](pass2_ctx& block, std::int64_t const id,
+                    osm::ref_range auto&& refs, osm::tag_range auto&& tags) {
+          auto f = osm_tags{tags};
+          if (!f.name_ && !f.house_number_ && !f.timezone_ && !f.boundary_ &&
+              !mp.is_relation_member(id)) {
+            return;
+          }
+          block.ways_.emplace_back(id, refs);
+          block.tagged_ways_.push_back({.tags_ = std::move(f)});
+        })
+        .on_rel([&](pass2_ctx& block, std::int64_t const id,
+                    osm::member_range auto&& members,
+                    osm::tag_range auto&& tags) {
+          if (!is_area_relation(osm_tags{tags})) {
+            return;
+          }
+          auto r = osm::owned_relation{id, members, tags};
+          if (utl::none_of(r.members_, [](osm::relation_member const& m) {
+                return m.type_ == osm::member_type::kWay;
+              })) {
+            return;
+          }
+          auto pa = mp.assemble_area(r.id_, r.members_, r.tags_);
+          if (!pa.valid_ || pa.missing_flag_) {
+            return;
+          }
+          pa.origin_id_ = to_area_id(r.id_, osm::member_type::kRelation);
+          block.relations_.push_back(std::move(r));
+          block.relation_areas_.push_back(std::move(pa));
+        })
+        .on_flush([&](pass2_ctx& block) {
+          osm::update_locations(node_idx, block.ways_);
+          for (auto const [w, f] : utl::zip(block.ways_, block.tagged_ways_)) {
+            f.is_street_place_or_address_ =
+                is_street_place_or_address(w, f.tags_);
+            f.is_area_ = is_area_way(w, f.tags_) && !has_invalid_location(w);
+            if (mp.is_relation_member(w.id_)) {
+              mp.save_ways(w);
+            }
+          }
+        })
+        .collect([&](pass2_ctx&& block) {
+          for (auto const& n : block.nodes_) {
+            t.add_address(ctx, n.tags_, n.pos_,
+                          associated.get(associated.nodes_, n.id_));
+            t.add_place(ctx, n.id_, false, n.tags_, n.pos_);
+          }
+
+          for (auto const [w, f] : utl::zip(block.ways_, block.tagged_ways_)) {
+            if (!f.is_street_place_or_address_) {
+              continue;
+            }
+            auto const loc = w.nodes().front().location();
+            if (f.tags_.highway_) {
+              auto const street = t.add_street(ctx, f.tags_, loc);
+              if (street != street_idx_t::invalid()) {
+                r.add_street(ctx, street, w);
               }
-              return buf;
-            }) &
-            oneapi::tbb::make_filter<osm_mem::Buffer, osm_mem::Buffer>(
-                oneapi::tbb::filter_mode::parallel,
-                [&](osm_mem::Buffer&& buf) {
-                  update_locations(node_idx, buf);
-                  osm::apply(buf, handler);
-                  return std::move(buf);
-                }) &
-            oneapi::tbb::make_filter<osm_mem::Buffer, void>(
-                oneapi::tbb::filter_mode::serial_in_order,
-                [&](osm_mem::Buffer&& buf) {
-                  osm::apply(buf, mp_manager.handler([&](auto&& area_buf) {
-                    osm::apply(area_buf, handler);
-                  }));
-                }));
+            } else {
+              t.add_place(ctx, w.id_, true, f.tags_, loc);
+            }
+            t.add_address(ctx, f.tags_, loc,
+                          associated.get(associated.ways_, w.id_));
+          }
 
-    reader.close();
+          for (auto const [w, f] : utl::zip(block.ways_, block.tagged_ways_)) {
+            if (!f.is_area_) {
+              continue;
+            }
+            auto pa =
+                osm::polygon_area{to_area_id(w.id_, osm::member_type::kWay)};
+            osm::assembly{}.assembling_area_from_way(w, pa);
+            pa.from_way_ = true;
+            insert_area(pa, f.tags_, std::nullopt);
+          }
+
+          for (auto const [rel, pa] :
+               utl::zip(block.relations_, block.relation_areas_)) {
+            insert_area(pa, osm_tags{rel.tags_},
+                        associated.get(associated.relations_, rel.id_));
+          }
+        })
+        .progress(pt->update_fn())
+        .run<osm::relations::kAfterWays>();
+
     pt->update(pt->in_high_);
-
-    std::clog << "Multipolygon Manager Memory:\n";
-    osm_rel::print_used_memory(std::clog, mp_manager.used_memory());
   }
-
-  //  auto stats = utl::to_vec(ctx.place_stats_, [](auto&& x) { return x; });
-  //  utl::sort(stats, [](auto&& a, auto&& b) { return a.second > b.second; });
-  //  for (auto const& [k, v] : stats) {
-  //    std::cout << k << ": " << v << "\n";
-  //  }
 
   {  // Copy data from context to typeahead (not possible before, because vecvec
      // requires to build indices 0, ..., N in order).
@@ -342,6 +393,8 @@ void extract(std::filesystem::path const& in_path,
     UTL_STOP_TIMING(copy_data);
     std::clog << "copy data timing: " << UTL_TIMING_MS(copy_data) << "\n";
   }
+
+  area_db.build_rtree();
 
   {  // Assign place/street/housenumber coordinates to areas.
     auto timer = utl::scoped_timer{"coordinate to area mapping"};

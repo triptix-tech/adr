@@ -4,16 +4,18 @@
 #include <span>
 #include <variant>
 
-#include "osmium/osm/location.hpp"
-#include "osmium/osm/tag.hpp"
+#include "geo/fixed_latlng.h"
 
 #include "ankerl/cista_adapter.h"
 
 #include "cista/containers/string.h"
 #include "cista/containers/vecvec.h"
 
+#include "utl/lookup.h"
+
 #include "adr/categories.h"
 #include "adr/ngram.h"
+#include "adr/osm_tags.h"
 #include "adr/types.h"
 
 namespace adr {
@@ -44,24 +46,24 @@ std::int16_t find_lang(Langs const& langs, language_idx_t const l) {
 }
 
 struct typeahead {
-  area_idx_t add_postal_code_area(import_context&, osmium::TagList const&);
-  area_idx_t add_timezone_area(import_context&, osmium::TagList const&);
-  area_idx_t add_admin_area(import_context&, osmium::TagList const&);
+  area_idx_t add_postal_code_area(import_context&, osm_tags const&);
+  area_idx_t add_timezone_area(import_context&, osm_tags const&);
+  area_idx_t add_admin_area(import_context&, osm_tags const&);
 
   void add_address(import_context&,
-                   osmium::TagList const&,
-                   osmium::Location const&,
-                   char const* associated_street = nullptr);
+                   osm_tags const&,
+                   geo::fixed_latlng const&,
+                   std::optional<std::string_view> associated_street);
 
   street_idx_t add_street(import_context&,
-                          osmium::TagList const&,
-                          osmium::Location const&);
+                          osm_tags const&,
+                          geo::fixed_latlng const&);
 
   void add_place(import_context&,
                  std::int64_t id,
                  bool is_way,
-                 osmium::TagList const&,
-                 osmium::Location const&);
+                 osm_tags const&,
+                 geo::fixed_latlng const&);
 
   void build_ngram_index();
   bool verify();
@@ -73,8 +75,7 @@ struct typeahead {
   void guess(std::string_view normalized, guess_context&) const;
 
   language_idx_t resolve_language(std::string_view s) const {
-    auto const it = lang_.find(s);
-    return it == end(lang_) ? language_idx_t::invalid() : it->second;
+    return utl::lookup(lang_, s).value_or(language_idx_t::invalid());
   }
 
   timezone_idx_t get_tz(area_set_idx_t) const;

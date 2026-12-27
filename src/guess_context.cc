@@ -2,8 +2,8 @@
 
 #include "fmt/format.h"
 
-#include "utl/overloaded.h"
 #include "utl/verify.h"
+#include "utl/visit.h"
 
 #include "adr/area_set.h"
 #include "adr/formatter.h"
@@ -27,42 +27,39 @@ std::string suggestion::format(typeahead const& t,
                                std::string_view country_code) const {
   auto a = formatter::address{};
   a.country_code_ = country_code;
-  std::visit(
-      utl::overloaded{
-          [&](place_idx_t const p) { a.road_ = t.strings_[str_].view(); },
-          [&](address const addr) {
-            a.road_ = t.strings_[str_].view();
-            if (addr.house_number_ != address::kNoHouseNumber) {
-              a.house_number_ =
-                  t.strings_[t.house_numbers_[addr.street_][addr.house_number_]]
-                      .view();
-            }
-          }},
-      location_);
+  utl::visit(
+      location_,
+      [&](place_idx_t const p) { a.road_ = t.strings_[str_].view(); },
+      [&](address const addr) {
+        a.road_ = t.strings_[str_].view();
+        if (addr.house_number_ != address::kNoHouseNumber) {
+          a.house_number_ =
+              t.strings_[t.house_numbers_[addr.street_][addr.house_number_]]
+                  .view();
+        }
+      });
   return f.format(a);
 }
 
 void suggestion::print(std::ostream& out,
                        typeahead const& t,
                        language_list_t const& languages) const {
-  std::visit(
-      utl::overloaded{
-          [&](place_idx_t const p) {
-            out << "place=" << t.strings_[str_].view() << " [" << p
-                << (t.place_type_[p] == amenity_category::kExtra ? " EXT" : "")
-                << "]";
-          },
-          [&](address const addr) {
-            out << "street=" << t.strings_[str_].view() << "[" << addr.street_
-                << ", " << addr.house_number_ << "]";
-            if (addr.house_number_ != address::kNoHouseNumber) {
-              out << ", house_number="
-                  << t.strings_[t.house_numbers_[addr.street_]
-                                                [addr.house_number_]]
-                         .view();
-            }
-          }},
-      location_);
+  utl::visit(
+      location_,
+      [&](place_idx_t const p) {
+        out << "place=" << t.strings_[str_].view() << " [" << p
+            << (t.place_type_[p] == amenity_category::kExtra ? " EXT" : "")
+            << "]";
+      },
+      [&](address const addr) {
+        out << "street=" << t.strings_[str_].view() << "[" << addr.street_
+            << ", " << addr.house_number_ << "]";
+        if (addr.house_number_ != address::kNoHouseNumber) {
+          out << ", house_number="
+              << t.strings_[t.house_numbers_[addr.street_][addr.house_number_]]
+                     .view();
+        }
+      });
   auto const tz = t.get_tz(area_set_);
   auto const tz_name =
       tz == timezone_idx_t::invalid() ? "" : t.timezone_names_[tz].view();
@@ -81,25 +78,24 @@ area_set suggestion::areas(typeahead const& t,
 }
 
 std::string suggestion::description(typeahead const& t) const {
-  return std::visit(
-      utl::overloaded{
-          [&](place_idx_t) {
-            return fmt::format("{}, {}", t.strings_[str_].view(),
-                               fmt::streamed(areas(t, {kDefaultLang})));
-          },
-          [&](address const addr) {
-            if (addr.house_number_ == address::kNoHouseNumber) {
-              return fmt::format("{}, {}", t.strings_[str_].view(),
-                                 fmt::streamed(areas(t, {kDefaultLang})));
-            } else {
-              return fmt::format(
-                  "{} {}, {}", t.strings_[str_].view(),
-                  t.strings_[t.house_numbers_[addr.street_][addr.house_number_]]
-                      .view(),
-                  fmt::streamed(areas(t, language_list_t{})));
-            }
-          }},
-      location_);
+  return utl::visit(
+      location_,
+      [&](place_idx_t) {
+        return fmt::format("{}, {}", t.strings_[str_].view(),
+                           fmt::streamed(areas(t, {kDefaultLang})));
+      },
+      [&](address const addr) {
+        if (addr.house_number_ == address::kNoHouseNumber) {
+          return fmt::format("{}, {}", t.strings_[str_].view(),
+                             fmt::streamed(areas(t, {kDefaultLang})));
+        } else {
+          return fmt::format(
+              "{} {}, {}", t.strings_[str_].view(),
+              t.strings_[t.house_numbers_[addr.street_][addr.house_number_]]
+                  .view(),
+              fmt::streamed(areas(t, language_list_t{})));
+        }
+      });
 }
 
 void suggestion::populate_areas(typeahead const& t) {
@@ -146,6 +142,7 @@ std::uint64_t suggestion::get_osm_id(typeahead const& t) const {
 }
 
 void guess_context::resize(typeahead const& t) {
+  string_match_counts_.resize(t.strings_.size());
   area_phrase_lang_.resize(t.area_names_.size());
   area_phrase_match_scores_.resize(t.area_names_.size());
   area_active_.resize(t.area_names_.size());
