@@ -374,7 +374,8 @@ bool typeahead::verify() {
 }
 
 template <bool Debug>
-void typeahead::guess(std::string_view normalized, guess_context& ctx) const {
+[[gnu::noinline]] void typeahead::guess(std::string_view normalized,
+                                        guess_context& ctx) const {
   trace("guess: {}", normalized);
 
   auto& matches = ctx.string_matches_;
