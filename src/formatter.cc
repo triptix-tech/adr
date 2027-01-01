@@ -8,8 +8,8 @@
 
 #include "boost/algorithm/string/replace.hpp"
 
-#include "rfl.hpp"
-#include "rfl/yaml.hpp"
+#include "glaze/glaze.hpp"
+#include "glaze/yaml.hpp"
 
 #include "mustache.hpp"
 
@@ -22,39 +22,6 @@ using namespace std::string_view_literals;
 
 namespace adr {
 
-template <rfl::internal::StringLiteral Name, size_t I = 0, char... Chars>
-consteval auto drop_last() {
-  if constexpr (I == Name.arr_.size() - 2) {
-    return rfl::internal::StringLiteral<sizeof...(Chars) + 1>(Chars...);
-  } else {
-    return drop_last<Name, I + 1, Chars..., Name.arr_[I]>();
-  }
-}
-
-struct drop_trailing {
-public:
-  template <typename StructType>
-  static auto process(auto&& named_tuple) {
-    const auto handle_one = []<typename FieldType>(FieldType&& f) {
-      if constexpr (FieldType::name() != "xml_content" &&
-                    !rfl::internal::is_rename_v<typename FieldType::Type>) {
-        return handle_one_field(std::move(f));
-      } else {
-        return std::move(f);
-      }
-    };
-    return named_tuple.transform(handle_one);
-  }
-
-private:
-  template <typename FieldType>
-  static auto handle_one_field(FieldType&& _f) {
-    using NewFieldType =
-        rfl::Field<drop_last<FieldType::name_>(), typename FieldType::Type>;
-    return NewFieldType(_f.value());
-  }
-};
-
 struct formatting_info {
   std::optional<std::string> address_template_;
   std::optional<std::string> change_country_;
@@ -65,6 +32,17 @@ struct formatting_info {
   std::optional<std::string> add_component_;
 };
 
+}  // namespace adr
+
+template <>
+struct glz::meta<adr::formatting_info> {
+  static constexpr auto rename_key(std::string_view const k) {
+    return k.substr(0, k.size() - 1);
+  }
+};
+
+namespace adr {
+
 using config_t =
     std::map<std::string, std::variant<std::string, formatting_info>>;
 
@@ -74,12 +52,14 @@ std::string to_str(address_formatting_res::resource const s) {
 }
 
 struct formatter::impl {
-  impl()
-      : formatting_info_{
-            rfl::yaml::read<config_t, drop_trailing, rfl::DefaultIfMissing>(
-                to_str(address_formatting_res::get_resource(
-                    "countries/worldwide.yaml")))
-                .value()} {}
+  impl() {
+    auto const yaml = to_str(
+        address_formatting_res::get_resource("countries/worldwide.yaml"));
+    auto const ec =
+        glz::read<glz::yaml::yaml_opts{.error_on_unknown_keys = false}>(
+            formatting_info_, yaml);
+    utl::verify(!ec, "address formatting: {}", glz::format_error(ec, yaml));
+  }
 
   config_t formatting_info_;
 };

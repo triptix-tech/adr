@@ -32,7 +32,7 @@ target_link_libraries(adr
     utf8proc
     tg
     rtree
-    reflectcpp
+    glaze::glaze
     address_formatting_res
     mustache
 )
