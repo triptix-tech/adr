@@ -5,7 +5,7 @@
 [geo]
   url=git@github.com:motis-project/geo.git
   branch=master
-  commit=5fd5982067d47ff4cbfcc93b95fe9ecb6238431b
+  commit=d75739e861ececb6da6db2144f0cb53a973a605c
 [cista]
   url=git@github.com:felixguendling/cista.git
   branch=master
