@@ -10,8 +10,6 @@
 
 #include "adr/types.h"
 
-struct rtree;
-
 namespace adr {
 
 struct suggestion;

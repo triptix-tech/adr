@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "cista/containers/nvec.h"
+#include "cista/containers/rtree.h"
 
 #include "utl/concat.h"
 #include "utl/enumerate.h"
@@ -20,8 +21,6 @@
 #include "geo/box.h"
 
 #include "osm/assembler/assembler_types.h"
-
-#include "rtree.h"
 
 #include "tg.h"
 
@@ -52,7 +51,6 @@ struct area_database::impl {
   impl(fs::path p, cista::mmap::protection const mode)
       : p_{std::move(p)},
         mode_{mode},
-        rtree_{rtree_new()},
         outer_rings_{{mm_vec<std::uint64_t>{mm("outer_rings_idx_0.bin")},
                       mm_vec<std::uint64_t>{mm("outer_rings_idx_1.bin")}},
                      mm_vec<coordinates>{mm("outer_rings_data.bin")}},
@@ -124,7 +122,6 @@ struct area_database::impl {
     for (auto const& mp : idx_) {
       tg_geom_free(mp);
     }
-    rtree_free(rtree_);
   }
 
   cista::mmap mm(char const* file) {
@@ -134,19 +131,13 @@ struct area_database::impl {
   void lookup(typeahead const& t,
               coordinates const c,
               basic_string<area_idx_t>& rtree_results) const {
-    auto const min = c.as_latlng().lnglat();
+    auto const point = c.as_latlng().lnglat_float();
     rtree_results.clear();
-    rtree_search(
-        rtree_, min.data(), nullptr,
-        [](double const*, double const*, void const* item, void* udata) {
-          auto const area = area_idx_t{static_cast<area_idx_t::value_t>(
-              reinterpret_cast<std::intptr_t>(item))};
-          auto const rtree_results_ptr =
-              reinterpret_cast<basic_string<area_idx_t>*>(udata);
-          rtree_results_ptr->push_back(area);
-          return true;
-        },
-        &rtree_results);
+    rtree_.search(point, point,
+                  [&](auto const&, auto const&, area_idx_t const area) {
+                    rtree_results.push_back(area);
+                    return true;
+                  });
     utl::erase_if(rtree_results,
                   [&](area_idx_t const a) { return !is_within(c, a); });
     utl::sort(rtree_results, [&](area_idx_t const a, area_idx_t const b) {
@@ -230,11 +221,8 @@ struct area_database::impl {
           b.area_};
     });
     for (auto const& b : boxes_) {
-      auto const min_corner = b.box_.min_.lnglat();
-      auto const max_corner = b.box_.max_.lnglat();
-      rtree_insert(rtree_, min_corner.data(), max_corner.data(),
-                   reinterpret_cast<void*>(
-                       static_cast<std::uintptr_t>(to_idx(b.area_))));
+      rtree_.insert(b.box_.min_.lnglat_float(), b.box_.max_.lnglat_float(),
+                    b.area_);
     }
     boxes_ = {};
   }
@@ -249,7 +237,7 @@ struct area_database::impl {
   std::filesystem::path p_;
   cista::mmap::protection mode_;
 
-  rtree* rtree_;
+  cista::raw::rtree<area_idx_t> rtree_;
 
   outer_rings_t outer_rings_;
   inner_rings_t inner_rings_;

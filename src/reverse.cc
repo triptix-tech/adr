@@ -5,8 +5,6 @@
 #include <ranges>
 #include <utility>
 
-#include "rtree.h"
-
 #include "geo/polyline.h"
 
 #include "utl/enumerate.h"

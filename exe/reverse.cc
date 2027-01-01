@@ -1,8 +1,6 @@
 #include <filesystem>
 #include <iostream>
 
-#include "rtree.h"
-
 #include "boost/program_options.hpp"
 
 #include "utl/timer.h"

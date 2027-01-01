@@ -31,7 +31,6 @@ target_link_libraries(adr
     unordered_dense
     utf8proc
     tg
-    rtree
     glaze::glaze
     address_formatting_res
     mustache

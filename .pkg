@@ -5,11 +5,11 @@
 [geo]
   url=git@github.com:motis-project/geo.git
   branch=master
-  commit=bd4ef9f711b146852e30e2fa68f5dbf9546d32bc
+  commit=5fd5982067d47ff4cbfcc93b95fe9ecb6238431b
 [cista]
   url=git@github.com:felixguendling/cista.git
   branch=master
-  commit=e801b1b8a2ed4f26d905203235b403f2d4f98520
+  commit=2c4a79cef59685994a83ddb247f26a09704c7ff7
 [googletest]
   url=git@github.com:motis-project/googletest.git
   branch=master
@@ -50,10 +50,6 @@
   url=git@github.com:triptix-tech/tg.git
   branch=main
   commit=bb7f74e8a0f4c1545f37f11e7c198f32f8d0126a
-[rtree.c]
-  url=git@github.com:triptix-tech/rtree.c.git
-  branch=master
-  commit=855982edf7efbba1798bacfea12997bf541f5661
 [fmt]
   url=git@github.com:motis-project/fmt.git
   branch=master
