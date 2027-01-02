@@ -1,9 +1,14 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <iostream>
 #include <string>
+#include <string_view>
 
+extern "C" {
+#include "anyascii.h"
+}
 #include "utf8proc.h"
 
 #include "utl/concat.h"
@@ -45,23 +50,108 @@ inline void erase_fillers(std::string& in) {
   }
 }
 
+inline utf8proc_int32_t normalize_ascii(utf8proc_int32_t const c) {
+  switch (c) {
+    case '"': return ' ';
+    case '`': return '\'';
+    default: return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c;
+  }
+}
+
+inline std::string_view to_ascii(utf8proc_int32_t const c) {
+  char const* ascii = nullptr;
+  auto const size = anyascii(static_cast<std::uint32_t>(c), &ascii);
+  return {ascii, size};
+}
+
+inline bool is_separator(utf8proc_category_t const c) {
+  return c >= UTF8PROC_CATEGORY_PC && c <= UTF8PROC_CATEGORY_ZP;
+}
+
+inline bool is_apostrophe(utf8proc_int32_t const c,
+                          utf8proc_category_t const category) {
+  if (category != UTF8PROC_CATEGORY_LM && !is_separator(category)) {
+    return false;
+  }
+  auto const ascii = to_ascii(c);
+  return ascii == "'" || ascii == "`";
+}
+
 inline std::string_view normalize(std::string_view v,
-                                  utf8_normalize_buf_t& decomposed) {
-  decomposed.resize(v.size());
-  auto const decomposed_size = utf8proc_decompose(
-      reinterpret_cast<std::uint8_t const*>(v.data()),
-      static_cast<utf8proc_ssize_t>(v.size()), decomposed.data(),
-      static_cast<utf8proc_ssize_t>(decomposed.size()),
-      static_cast<utf8proc_option_t>(utf8proc_option_t::UTF8PROC_DECOMPOSE |
-                                     utf8proc_option_t::UTF8PROC_STRIPMARK |
-                                     utf8proc_option_t::UTF8PROC_CASEFOLD));
-  if (decomposed_size < 0U) {
-    throw std::runtime_error{utf8proc_errmsg(decomposed_size)};
+                                  utf8_normalize_buf_t& buf) {
+  constexpr auto const kOptions = static_cast<utf8proc_option_t>(
+      UTF8PROC_DECOMPOSE | UTF8PROC_COMPAT | UTF8PROC_STRIPMARK |
+      UTF8PROC_CASEFOLD | UTF8PROC_IGNORE);
+  constexpr auto const kMiddleDot = utf8proc_int32_t{U'·'};
+
+  buf.clear();
+
+  auto const add = [&](utf8proc_int32_t const c) {
+    if (c != ' ' || (!buf.empty() && buf.back() != ' ')) {
+      buf.push_back(c);
+    }
+  };
+
+  auto const add_letter = [&](utf8proc_int32_t const c) {
+    auto const category = utf8proc_category(c);
+    auto const ascii =
+        category == UTF8PROC_CATEGORY_LL || category == UTF8PROC_CATEGORY_ND
+            ? to_ascii(c)
+            : std::string_view{};
+    if (ascii.empty()) {
+      add(c);
+      return;
+    }
+    for (auto const x : ascii) {
+      if (x != '\'') {
+        add(x);
+      }
+    }
+  };
+
+  auto decomposed = std::array<utf8proc_int32_t, 32U>{};
+  while (!v.empty()) {
+    auto c = utf8proc_int32_t{};
+    auto const n_bytes =
+        utf8proc_iterate(reinterpret_cast<std::uint8_t const*>(v.data()),
+                         static_cast<utf8proc_ssize_t>(v.size()), &c);
+    if (n_bytes < 0) {
+      v.remove_prefix(1U);
+      continue;
+    }
+    v.remove_prefix(static_cast<std::size_t>(n_bytes));
+
+    if (c < 0x80) {
+      add(normalize_ascii(c));
+      continue;
+    }
+
+    auto const category = utf8proc_category(c);
+    if (is_apostrophe(c, category)) {
+      add('\'');
+    } else if (c == kMiddleDot) {
+      continue;
+    } else if (is_separator(category)) {
+      add(' ');
+    } else {
+      auto const n = utf8proc_decompose_char(
+          c, decomposed.data(),
+          static_cast<utf8proc_ssize_t>(decomposed.size()), kOptions, nullptr);
+      for (auto i = utf8proc_ssize_t{0}; i < n; ++i) {
+        add_letter(decomposed[static_cast<std::size_t>(i)]);
+      }
+    }
   }
 
-  auto const reencoded_size = utf8proc_reencode(
-      decomposed.data(), decomposed_size, static_cast<utf8proc_option_t>(0));
-  return {reinterpret_cast<char const*>(decomposed.data()),
+  if (!buf.empty() && buf.back() == ' ') {
+    buf.pop_back();
+  }
+
+  auto const size = static_cast<utf8proc_ssize_t>(buf.size());
+  buf.push_back(0);
+  auto const reencoded_size =
+      utf8proc_reencode(buf.data(), size, static_cast<utf8proc_option_t>(0));
+  return {reinterpret_cast<char const*>(buf.data()),
           static_cast<std::size_t>(reencoded_size)};
 }
 
